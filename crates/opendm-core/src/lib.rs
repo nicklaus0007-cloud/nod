@@ -1,0 +1,512 @@
+pub mod bridge;
+pub mod config;
+pub mod detector;
+pub mod downloader;
+pub mod history;
+pub mod models;
+pub mod muxer;
+pub mod postprocess;
+pub mod streaming;
+
+use anyhow::{anyhow, Result};
+use chrono::Utc;
+use history::HistoryStore;
+use models::{
+    ContentType, DownloadStage, DownloadTask, OpenDmConfig, PendingIntercept, ProbeResult,
+    StartDownloadRequest, ToolStatus,
+};
+use reqwest::Client;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::{watch, RwLock, Semaphore};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct OpenDmEngine {
+    pub client: Client,
+    pub config: Arc<RwLock<OpenDmConfig>>,
+    pub tool_status: Arc<RwLock<ToolStatus>>,
+    pub tasks: Arc<RwLock<HashMap<Uuid, DownloadTask>>>,
+    pub cancel_tokens: Arc<RwLock<HashMap<Uuid, watch::Sender<bool>>>>,
+    pub pending_intercepts: Arc<RwLock<VecDeque<PendingIntercept>>>,
+    pub history: HistoryStore,
+    pub queue_semaphore: Arc<RwLock<Arc<Semaphore>>>,
+}
+
+impl OpenDmEngine {
+    /// Stage 1: Initialisation OpenDM (config, tools, SQLite history, queue, scheduler)
+    pub async fn new() -> Result<Self> {
+        let cfg = config::load_or_create_config().await;
+        let tools = config::initialize_environment(&cfg).await?;
+        let history = HistoryStore::open_default()?;
+        let loaded_tasks = history.load_all().unwrap_or_default();
+
+        let mut tasks_map = HashMap::new();
+        for t in loaded_tasks {
+            tasks_map.insert(t.id, t);
+        }
+
+        let client = Client::builder()
+            .user_agent("OpenDM/0.1 (Multi-Segment Download Manager)")
+            .build()?;
+
+        let semaphore = Arc::new(Semaphore::new(cfg.max_concurrent_downloads.max(1)));
+
+        let engine = Self {
+            client,
+            config: Arc::new(RwLock::new(cfg)),
+            tool_status: Arc::new(RwLock::new(tools)),
+            tasks: Arc::new(RwLock::new(tasks_map)),
+            cancel_tokens: Arc::new(RwLock::new(HashMap::new())),
+            pending_intercepts: Arc::new(RwLock::new(VecDeque::new())),
+            history,
+            queue_semaphore: Arc::new(RwLock::new(semaphore)),
+        };
+
+        engine.spawn_scheduler();
+        Ok(engine)
+    }
+
+    fn spawn_scheduler(&self) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                let now = Utc::now();
+                let due_ids: Vec<Uuid> = {
+                    let tasks = engine.tasks.read().await;
+                    tasks
+                        .values()
+                        .filter(|t| {
+                            t.stage == DownloadStage::Scheduled
+                                && t.scheduled_at.map(|dt| now >= dt).unwrap_or(false)
+                        })
+                        .map(|t| t.id)
+                        .collect()
+                };
+
+                for id in due_ids {
+                    let _ = engine.resume_task(id).await;
+                }
+            }
+        });
+    }
+
+    pub async fn get_config(&self) -> OpenDmConfig {
+        self.config.read().await.clone()
+    }
+
+    pub async fn update_config(&self, new_cfg: OpenDmConfig) -> Result<ToolStatus> {
+        let tools = config::initialize_environment(&new_cfg).await?;
+        config::save_config(&new_cfg).await?;
+        let new_sem = Arc::new(Semaphore::new(new_cfg.max_concurrent_downloads.max(1)));
+        *self.queue_semaphore.write().await = new_sem;
+        *self.config.write().await = new_cfg;
+        *self.tool_status.write().await = tools.clone();
+        Ok(tools)
+    }
+
+    pub async fn get_tool_status(&self) -> ToolStatus {
+        self.tool_status.read().await.clone()
+    }
+
+    /// Stage 3: Type de Contenu (Probe URL before starting)
+    pub async fn probe(&self, url: &str) -> Result<ProbeResult> {
+        let cfg = self.config.read().await.clone();
+        detector::probe_url(&self.client, url, &cfg).await
+    }
+
+    /// Queues an intercepted URL from the browser extension so the UI opens Step 2 ("Info sur fichier téléchargé").
+    pub async fn enqueue_pending_intercept(
+        &self,
+        req: StartDownloadRequest,
+    ) -> Result<PendingIntercept> {
+        let probe = self.probe(&req.url).await?;
+        let item = PendingIntercept {
+            id: Uuid::new_v4(),
+            url: req.url,
+            filename: req.filename.or_else(|| Some(probe.filename.clone())),
+            format_id: req.format_id,
+            target_container: req.target_container,
+            referrer: req.referrer,
+            user_agent: req.user_agent,
+            cookies: req.cookies,
+            probe,
+            created_at: Utc::now(),
+        };
+        self.pending_intercepts.write().await.push_back(item.clone());
+        Ok(item)
+    }
+
+    pub async fn take_pending_intercept(&self) -> Option<PendingIntercept> {
+        self.pending_intercepts.write().await.pop_front()
+    }
+
+    pub async fn list_tasks(&self) -> Vec<DownloadTask> {
+        let map = self.tasks.read().await;
+        let mut list: Vec<DownloadTask> = map.values().cloned().collect();
+        list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        list
+    }
+
+    pub async fn get_task(&self, id: Uuid) -> Option<DownloadTask> {
+        self.tasks.read().await.get(&id).cloned()
+    }
+
+    /// Starts (or schedules/queues) the 6-stage OpenDM download pipeline.
+    pub async fn start_download(&self, req: StartDownloadRequest) -> Result<DownloadTask> {
+        let cfg = self.config.read().await.clone();
+        let probe = self.probe(&req.url).await?;
+
+        let raw_filename = req.filename.unwrap_or_else(|| probe.filename.clone());
+        let filename = adjust_extension_if_needed(&raw_filename, req.target_container.as_deref());
+        let output_dir = req
+            .output_dir
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&cfg.download_dir));
+        tokio::fs::create_dir_all(&output_dir).await?;
+
+        let output_path = postprocess::unique_output_path(&output_dir, &filename);
+        let category = detector::categorize_filename(&filename, &probe.content_type);
+        let segments = req.segments.unwrap_or(cfg.default_segments).max(1);
+
+        let is_scheduled = req
+            .scheduled_at
+            .map(|dt| dt > Utc::now())
+            .unwrap_or(false);
+
+        let initial_stage = if is_scheduled {
+            DownloadStage::Scheduled
+        } else {
+            DownloadStage::Queued
+        };
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let task = DownloadTask {
+            id,
+            url: req.url.clone(),
+            filename,
+            output_path: output_path.to_string_lossy().to_string(),
+            content_type: probe.content_type.clone(),
+            category,
+            stage: initial_stage,
+            total_bytes: probe.total_bytes,
+            downloaded_bytes: 0,
+            speed_bps: 0,
+            eta_seconds: None,
+            segments,
+            supports_ranges: probe.supports_ranges,
+            segment_progress: vec![],
+            selected_format: req.format_id.clone(),
+            target_container: req.target_container.clone(),
+            scheduled_at: req.scheduled_at,
+            sha256: None,
+            referrer: req.referrer,
+            user_agent: req.user_agent,
+            cookies: req.cookies,
+            download_subtitles: req.download_subtitles,
+            error: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        self.tasks.write().await.insert(id, task.clone());
+        let _ = self.history.upsert(&task);
+
+        if !is_scheduled {
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            self.cancel_tokens.write().await.insert(id, cancel_tx);
+
+            let engine = self.clone();
+            tokio::spawn(async move {
+                engine.enqueue_and_run(id, probe, output_path, cancel_rx).await;
+            });
+        }
+
+        Ok(task)
+    }
+
+    async fn enqueue_and_run(
+        &self,
+        id: Uuid,
+        probe: ProbeResult,
+        output_path: PathBuf,
+        cancel_rx: watch::Receiver<bool>,
+    ) {
+        let sem = self.queue_semaphore.read().await.clone();
+        let permit = match sem.acquire_owned().await {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+
+        if self.is_paused_or_canceled(id).await {
+            drop(permit);
+            return;
+        }
+
+        self.run_pipeline(id, probe, output_path, cancel_rx).await;
+        drop(permit);
+    }
+
+    async fn run_pipeline(
+        &self,
+        id: Uuid,
+        probe: ProbeResult,
+        output_path: PathBuf,
+        cancel_rx: watch::Receiver<bool>,
+    ) {
+        let cfg = self.config.read().await.clone();
+        let task_snapshot = match self.get_task(id).await {
+            Some(t) => t,
+            None => return,
+        };
+
+        match probe.content_type {
+            ContentType::StandardFile => {
+                self.set_stage(id, DownloadStage::DownloadingFile).await;
+                let temp_prefix = PathBuf::from(&cfg.temp_dir).join(id.to_string());
+                let req_headers = downloader::RequestHeaders {
+                    referrer: task_snapshot.referrer.clone(),
+                    user_agent: task_snapshot.user_agent.clone(),
+                    cookies: task_snapshot.cookies.clone(),
+                };
+
+                let engine_cb = self.clone();
+                let dl_res = downloader::download_standard_file(
+                    &self.client,
+                    &probe.url,
+                    &temp_prefix,
+                    probe.total_bytes,
+                    probe.supports_ranges,
+                    task_snapshot.segments,
+                    cfg.bandwidth_limit_kbps,
+                    req_headers,
+                    cancel_rx,
+                    move |downloaded, total, speed, segs| {
+                        let engine_inner = engine_cb.clone();
+                        tokio::spawn(async move {
+                            engine_inner
+                                .update_progress(id, downloaded, total, speed, Some(segs))
+                                .await;
+                        });
+                    },
+                )
+                .await;
+
+                match dl_res {
+                    Ok(part_paths) => {
+                        self.set_stage(id, DownloadStage::AssemblingAndMuxing).await;
+                        if let Err(e) = muxer::assemble_parts(&part_paths, &output_path).await {
+                            self.fail_task(id, e.to_string()).await;
+                            return;
+                        }
+
+                        self.set_stage(id, DownloadStage::PostProcessing).await;
+                        match postprocess::finalize_download(&part_paths, &output_path).await {
+                            Ok(final_size) => {
+                                let sha = postprocess::compute_sha256(&output_path).await.ok();
+                                self.complete_task(id, final_size, sha).await;
+                            }
+                            Err(e) => self.fail_task(id, e.to_string()).await,
+                        }
+                    }
+                    Err(e) => {
+                        if self.is_paused_or_canceled(id).await {
+                            return;
+                        }
+                        self.fail_task(id, e.to_string()).await;
+                    }
+                }
+            }
+            ContentType::StreamingVideo => {
+                self.set_stage(id, DownloadStage::ProcessingStream).await;
+                let engine_cb = self.clone();
+                let res = streaming::download_stream(
+                    &probe.url,
+                    &output_path,
+                    task_snapshot.selected_format.as_deref(),
+                    task_snapshot.target_container.as_deref(),
+                    task_snapshot.referrer.as_deref(),
+                    task_snapshot.user_agent.as_deref(),
+                    task_snapshot.cookies.as_deref(),
+                    task_snapshot.download_subtitles,
+                    &cfg,
+                    cancel_rx,
+                    move |downloaded, total, speed| {
+                        let engine_inner = engine_cb.clone();
+                        tokio::spawn(async move {
+                            engine_inner
+                                .update_progress(id, downloaded, total, speed, None)
+                                .await;
+                        });
+                    },
+                )
+                .await;
+
+                match res {
+                    Ok(()) => {
+                        self.set_stage(id, DownloadStage::PostProcessing).await;
+                        let final_size = tokio::fs::metadata(&output_path)
+                            .await
+                            .map(|m| m.len())
+                            .unwrap_or(0);
+                        let sha = postprocess::compute_sha256(&output_path).await.ok();
+                        self.complete_task(id, final_size, sha).await;
+                    }
+                    Err(e) => {
+                        if self.is_paused_or_canceled(id).await {
+                            return;
+                        }
+                        self.fail_task(id, e.to_string()).await;
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn pause_task(&self, id: Uuid) -> Result<()> {
+        if let Some(tx) = self.cancel_tokens.read().await.get(&id) {
+            let _ = tx.send(true);
+        }
+        let mut tasks = self.tasks.write().await;
+        let task = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
+        task.stage = DownloadStage::Paused;
+        task.speed_bps = 0;
+        task.eta_seconds = None;
+        task.updated_at = Utc::now();
+        let _ = self.history.upsert(task);
+        Ok(())
+    }
+
+    pub async fn resume_task(&self, id: Uuid) -> Result<DownloadTask> {
+        let existing = self
+            .get_task(id)
+            .await
+            .ok_or_else(|| anyhow!("Tâche introuvable"))?;
+
+        let probe = self.probe(&existing.url).await?;
+        let output_path = PathBuf::from(&existing.output_path);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.cancel_tokens.write().await.insert(id, cancel_tx);
+
+        {
+            let mut tasks = self.tasks.write().await;
+            if let Some(t) = tasks.get_mut(&id) {
+                t.error = None;
+                t.scheduled_at = None;
+                t.stage = DownloadStage::Queued;
+                t.updated_at = Utc::now();
+                let _ = self.history.upsert(t);
+            }
+        }
+
+        let engine = self.clone();
+        tokio::spawn(async move {
+            engine.enqueue_and_run(id, probe, output_path, cancel_rx).await;
+        });
+
+        self.get_task(id)
+            .await
+            .ok_or_else(|| anyhow!("Tâche introuvable après reprise"))
+    }
+
+    pub async fn remove_task(&self, id: Uuid) -> Result<()> {
+        if let Some(tx) = self.cancel_tokens.write().await.remove(&id) {
+            let _ = tx.send(true);
+        }
+        self.tasks.write().await.remove(&id);
+        let _ = self.history.delete(id);
+        Ok(())
+    }
+
+    async fn is_paused_or_canceled(&self, id: Uuid) -> bool {
+        self.tasks
+            .read()
+            .await
+            .get(&id)
+            .map(|t| matches!(t.stage, DownloadStage::Paused | DownloadStage::Canceled))
+            .unwrap_or(true)
+    }
+
+    async fn set_stage(&self, id: Uuid, stage: DownloadStage) {
+        if let Some(t) = self.tasks.write().await.get_mut(&id) {
+            t.stage = stage;
+            t.updated_at = Utc::now();
+            let _ = self.history.upsert(t);
+        }
+    }
+
+    async fn update_progress(
+        &self,
+        id: Uuid,
+        downloaded: u64,
+        total: Option<u64>,
+        speed_bps: u64,
+        segs: Option<Vec<models::SegmentProgress>>,
+    ) {
+        if let Some(t) = self.tasks.write().await.get_mut(&id) {
+            if matches!(
+                t.stage,
+                DownloadStage::Paused | DownloadStage::Completed | DownloadStage::Canceled
+            ) {
+                return;
+            }
+            t.downloaded_bytes = downloaded;
+            if let Some(tot) = total {
+                t.total_bytes = Some(tot);
+            }
+            if let Some(s) = segs {
+                t.segment_progress = s;
+            }
+            t.speed_bps = speed_bps;
+            t.eta_seconds = match (t.total_bytes, speed_bps) {
+                (Some(tot), spd) if spd > 0 && tot > downloaded => Some((tot - downloaded) / spd),
+                _ => None,
+            };
+            t.updated_at = Utc::now();
+        }
+    }
+
+    async fn complete_task(&self, id: Uuid, final_size: u64, sha256: Option<String>) {
+        if let Some(t) = self.tasks.write().await.get_mut(&id) {
+            t.stage = DownloadStage::Completed;
+            t.downloaded_bytes = final_size;
+            if t.total_bytes.is_none() {
+                t.total_bytes = Some(final_size);
+            }
+            t.sha256 = sha256;
+            t.speed_bps = 0;
+            t.eta_seconds = Some(0);
+            t.updated_at = Utc::now();
+            let _ = self.history.upsert(t);
+        }
+        self.cancel_tokens.write().await.remove(&id);
+    }
+
+    async fn fail_task(&self, id: Uuid, msg: String) {
+        if let Some(t) = self.tasks.write().await.get_mut(&id) {
+            t.stage = DownloadStage::Failed;
+            t.speed_bps = 0;
+            t.eta_seconds = None;
+            t.error = Some(msg);
+            t.updated_at = Utc::now();
+            let _ = self.history.upsert(t);
+        }
+        self.cancel_tokens.write().await.remove(&id);
+    }
+}
+
+fn adjust_extension_if_needed(filename: &str, target_container: Option<&str>) -> String {
+    match target_container {
+        Some(ext) if !ext.is_empty() => {
+            let stem = std::path::Path::new(filename)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(filename);
+            format!("{stem}.{ext}")
+        }
+        _ => filename.to_string(),
+    }
+}

@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "OpenDM — Integration Module (Chrome, Brave, Firefox)",
+  "version": "0.2.0",
+  "description": "Barre flottante de capture vidéo (comme IDM), interception des téléchargements et détection des flux HLS/DASH/YouTube pour OpenDM.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "opendm-integration@opendm.org",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "activeTab",
+    "storage",
+    "webRequest",
+    "cookies"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:45678/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "OpenDM"
+  }
+}

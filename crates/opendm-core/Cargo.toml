@@ -1,0 +1,31 @@
+[package]
+name = "opendm-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core download, streaming, muxing, and web-interception engine for OpenDM"
+
+[[bin]]
+name = "opendm-server"
+path = "src/bin/server.rs"
+
+[dependencies]
+anyhow = "1.0"
+axum = "0.7"
+bytes = "1.7"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5.0"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1.40", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+url = "2.5"
+uuid = { version = "1.10", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile = "3.13"

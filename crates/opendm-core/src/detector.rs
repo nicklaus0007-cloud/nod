@@ -1,0 +1,210 @@
+use crate::models::{ContentType, FileCategory, OpenDmConfig, ProbeResult};
+use crate::streaming;
+use anyhow::Result;
+use reqwest::header::{ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::Client;
+use url::Url;
+
+const STREAMING_DOMAINS: &[&str] = &[
+    "youtube.com",
+    "youtu.be",
+    "music.youtube.com",
+    "vimeo.com",
+    "dailymotion.com",
+    "twitch.tv",
+    "tiktok.com",
+    "soundcloud.com",
+    "facebook.com",
+    "fb.watch",
+    "instagram.com",
+    "twitter.com",
+    "x.com",
+    "reddit.com",
+    "bilibili.com",
+];
+
+/// Stage 3: Type de Contenu
+/// Determines whether a URL is a StandardFile (direct HTTP/HTTPS) or StreamingVideo (HLS/DASH/YouTube/etc.)
+pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) -> Result<ProbeResult> {
+    let parsed = Url::parse(url_str)?;
+    let host = parsed.host_str().unwrap_or("").to_lowercase();
+    let path_lower = parsed.path().to_lowercase();
+
+    let is_manifest = path_lower.ends_with(".m3u8") || path_lower.ends_with(".mpd");
+    let is_streaming_domain = STREAMING_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")));
+
+    if is_manifest || is_streaming_domain {
+        if let Ok(mut stream_probe) = streaming::probe_stream(url_str, config).await {
+            stream_probe.content_type = ContentType::StreamingVideo;
+            return Ok(stream_probe);
+        }
+        // Fallback metadata if yt-dlp is not installed or fails
+        let fallback_name = infer_filename_from_url(&parsed, "video.mp4");
+        return Ok(ProbeResult {
+            url: url_str.to_string(),
+            filename: fallback_name,
+            content_type: ContentType::StreamingVideo,
+            mime_type: Some("video/mp4".to_string()),
+            total_bytes: None,
+            supports_ranges: false,
+            title: None,
+            thumbnail: None,
+            duration_seconds: None,
+            formats: streaming::default_fallback_formats(),
+        });
+    }
+
+    // Standard HTTP/HTTPS HEAD probe
+    let resp = client.head(url_str).send().await;
+    let headers = match resp {
+        Ok(r) if r.status().is_success() => Some(r.headers().clone()),
+        _ => None,
+    };
+
+    let mime_type = headers
+        .as_ref()
+        .and_then(|h| h.get(CONTENT_TYPE))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or(s).trim().to_lowercase());
+
+    // If server returns HTML page for a non-file URL, try yt-dlp as fallback
+    if let Some(ref mime) = mime_type {
+        if mime == "application/vnd.apple.mpegurl"
+            || mime == "application/x-mpegurl"
+            || mime == "application/dash+xml"
+        {
+            if let Ok(stream_probe) = streaming::probe_stream(url_str, config).await {
+                return Ok(stream_probe);
+            }
+        }
+    }
+
+    let total_bytes = headers
+        .as_ref()
+        .and_then(|h| h.get(CONTENT_LENGTH))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+
+    let supports_ranges = headers
+        .as_ref()
+        .and_then(|h| h.get(ACCEPT_RANGES))
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("bytes"))
+        .unwrap_or(false);
+
+    let cd_filename = headers
+        .as_ref()
+        .and_then(|h| h.get(CONTENT_DISPOSITION))
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_disposition_filename);
+
+    let filename = cd_filename.unwrap_or_else(|| infer_filename_from_url(&parsed, "download.bin"));
+
+    Ok(ProbeResult {
+        url: url_str.to_string(),
+        filename,
+        content_type: ContentType::StandardFile,
+        mime_type,
+        total_bytes,
+        supports_ranges,
+        title: None,
+        thumbnail: None,
+        duration_seconds: None,
+        formats: vec![],
+    })
+}
+
+pub fn categorize_filename(filename: &str, content_type: &ContentType) -> FileCategory {
+    if *content_type == ContentType::StreamingVideo {
+        let lower = filename.to_lowercase();
+        if lower.ends_with(".mp3")
+            || lower.ends_with(".m4a")
+            || lower.ends_with(".opus")
+            || lower.ends_with(".flac")
+            || lower.ends_with(".wav")
+        {
+            return FileCategory::Music;
+        }
+        return FileCategory::Videos;
+    }
+
+    let ext = filename
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+
+    match ext.as_str() {
+        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "ts" => FileCategory::Videos,
+        "mp3" | "m4a" | "aac" | "flac" | "ogg" | "wav" | "opus" => FileCategory::Music,
+        "exe" | "msi" | "dmg" | "pkg" | "deb" | "rpm" | "appimage" | "apk" => FileCategory::Programs,
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "epub" => {
+            FileCategory::Documents
+        }
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" => FileCategory::Compressed,
+        _ => FileCategory::Other,
+    }
+}
+
+fn parse_content_disposition_filename(header: &str) -> Option<String> {
+    for part in header.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed.strip_prefix("filename=") {
+            let cleaned = rest.trim_matches('"').trim_matches('\'').trim();
+            if !cleaned.is_empty() {
+                return Some(sanitize_filename(cleaned));
+            }
+        }
+    }
+    None
+}
+
+fn infer_filename_from_url(url: &Url, default_name: &str) -> String {
+    if let Some(mut segments) = url.path_segments() {
+        if let Some(last) = segments.next_back() {
+            let clean = last.trim();
+            if !clean.is_empty() && clean != "/" {
+                return sanitize_filename(clean);
+            }
+        }
+    }
+    default_name.to_string()
+}
+
+pub fn sanitize_filename(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_categorize_filename() {
+        assert_eq!(
+            categorize_filename("movie.mkv", &ContentType::StandardFile),
+            FileCategory::Videos
+        );
+        assert_eq!(
+            categorize_filename("archive.tar.gz", &ContentType::StandardFile),
+            FileCategory::Compressed
+        );
+        assert_eq!(
+            categorize_filename("song.mp3", &ContentType::StreamingVideo),
+            FileCategory::Music
+        );
+    }
+
+    #[test]
+    fn test_content_disposition_parse() {
+        let name = parse_content_disposition_filename("attachment; filename=\"ubuntu-24.04.iso\"");
+        assert_eq!(name.as_deref(), Some("ubuntu-24.04.iso"));
+    }
+}

@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/opendm-core",
+]
+# Note: "src-tauri" is a standalone Tauri crate that depends on opendm-core,
+# kept outside the default workspace members so `cargo test` works on headless
+# environments without WebKit2GTK installed.

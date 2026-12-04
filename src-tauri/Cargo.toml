@@ -1,0 +1,21 @@
+[package]
+name = "opendm-app"
+version = "0.1.0"
+description = "OpenDM - Gestionnaire de téléchargements multi-segments et streaming"
+authors = ["OpenDM"]
+edition = "2021"
+
+[lib]
+name = "opendm_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+opendm-core = { path = "../crates/opendm-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2", features = ["tray-icon"] }
+tokio = { version = "1.40", features = ["full"] }
+uuid = { version = "1.10", features = ["serde"] }

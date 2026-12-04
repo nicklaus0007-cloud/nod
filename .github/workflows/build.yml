@@ -1,0 +1,77 @@
+name: Build OpenDM Desktop & Portable
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build-tauri:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target_os: macos
+          - platform: ubuntu-22.04
+            target_os: linux
+          - platform: windows-latest
+            target_os: windows
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux dependencies (Ubuntu)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri app & installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          uploadPlainBinary: true
+
+      - name: Package Windows Portable (.exe + portable.txt + extension)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path portable_pkg
+          Copy-Item "src-tauri/target/release/opendm-app.exe" "portable_pkg/OpenDM-Portable.exe"
+          Set-Content -Path "portable_pkg/portable.txt" -Value "OpenDM Portable Mode"
+          Copy-Item -Recurse "extension" "portable_pkg/extension"
+          Compress-Archive -Path "portable_pkg/*" -DestinationPath "OpenDM-Windows-Portable.zip" -Force
+
+      - name: Upload Windows Portable ZIP
+        if: matrix.platform == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: opendm-windows-portable
+          path: OpenDM-Windows-Portable.zip
+
+      - name: Upload Desktop Installers (EXE / MSI / DMG / AppImage / DEB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: opendm-${{ matrix.target_os }}
+          path: |
+            src-tauri/target/release/bundle/**/*
+            src-tauri/target/release/opendm-app.exe

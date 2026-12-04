@@ -1,0 +1,83 @@
+use anyhow::{anyhow, Result};
+use std::path::{Path, PathBuf};
+use tokio::fs::File;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
+use tokio::process::Command;
+
+/// Stage 5: Assemblage et Muxing
+/// Concatenates `.part` files sequentially into `output_path`.
+pub async fn assemble_parts(part_paths: &[PathBuf], output_path: &Path) -> Result<()> {
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    let file = File::create(output_path).await?;
+    let mut writer = BufWriter::with_capacity(1024 * 256, file);
+    let mut buf = vec![0u8; 1024 * 128];
+
+    for part in part_paths {
+        let mut reader = File::open(part)
+            .await
+            .map_err(|e| anyhow!("Impossible d'ouvrir le segment {}: {e}", part.display()))?;
+        loop {
+            let n = reader.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n]).await?;
+        }
+    }
+
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Remuxes or merges separate video and audio streams into a final container using FFmpeg.
+pub async fn mux_streams(
+    ffmpeg_path: Option<&str>,
+    video_path: &Path,
+    audio_path: &Path,
+    output_path: &Path,
+) -> Result<()> {
+    let ffmpeg = ffmpeg_path.unwrap_or("ffmpeg");
+    let status = Command::new(ffmpeg)
+        .args([
+            "-y",
+            "-i",
+            &video_path.to_string_lossy(),
+            "-i",
+            &audio_path.to_string_lossy(),
+            "-c",
+            "copy",
+            &output_path.to_string_lossy(),
+        ])
+        .status()
+        .await
+        .map_err(|e| anyhow!("Impossible de lancer FFmpeg ({ffmpeg}): {e}"))?;
+
+    if !status.success() {
+        return Err(anyhow!("FFmpeg muxing a échoué avec le code {status}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn test_assemble_parts() {
+        let dir = tempdir().unwrap();
+        let p0 = dir.path().join("f.part0");
+        let p1 = dir.path().join("f.part1");
+        let out = dir.path().join("final.bin");
+
+        tokio::fs::write(&p0, b"Hello ").await.unwrap();
+        tokio::fs::write(&p1, b"OpenDM!").await.unwrap();
+
+        assemble_parts(&[p0, p1], &out).await.unwrap();
+        let content = tokio::fs::read(&out).await.unwrap();
+        assert_eq!(content, b"Hello OpenDM!");
+    }
+}

@@ -1,0 +1,761 @@
+import React, { useEffect, useState } from "react";
+import {
+  X,
+  Search,
+  Play,
+  Pause,
+  CheckCircle2,
+  FolderOpen,
+  Copy,
+  Film,
+  File,
+  ArrowRight,
+  Clock,
+} from "lucide-react";
+import { api } from "../api";
+import type { DownloadTask, PendingIntercept, ProbeResult } from "../types";
+
+export type WorkflowStep = "select" | "confirm" | "progress" | "complete";
+
+interface Props {
+  initialStep?: WorkflowStep;
+  initialTaskId?: string | null;
+  initialIntercept?: PendingIntercept | null;
+  defaultDownloadDir: string;
+  defaultSegments: number;
+  onClose: () => void;
+  onTasksChanged: () => void;
+}
+
+function formatBytes(bytes?: number | null): string {
+  if (bytes == null) return "Inconnue";
+  if (bytes === 0) return "0 o";
+  const units = ["o", "Ko", "Mo", "Go", "To"];
+  let val = bytes;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i++;
+  }
+  return `${val.toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+}
+
+function formatEta(sec?: number | null): string {
+  if (sec == null) return "—";
+  if (sec === 0) return "0 sec";
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m} min ${s} sec` : `${s} sec`;
+}
+
+export const DownloadWorkflowModal: React.FC<Props> = ({
+  initialStep = "select",
+  initialTaskId = null,
+  initialIntercept = null,
+  defaultDownloadDir,
+  defaultSegments,
+  onClose,
+  onTasksChanged,
+}) => {
+  const [step, setStep] = useState<WorkflowStep>(initialStep);
+  const [url, setUrl] = useState(initialIntercept?.url ?? "");
+  const [probing, setProbing] = useState(false);
+  const [probe, setProbe] = useState<ProbeResult | null>(
+    initialIntercept?.probe ?? null
+  );
+
+  // Step 1/2 selection state
+  const [filename, setFilename] = useState(
+    initialIntercept?.filename ?? initialIntercept?.probe?.filename ?? ""
+  );
+  const [outputDir, setOutputDir] = useState(defaultDownloadDir);
+  const [selectedFormat, setSelectedFormat] = useState(
+    initialIntercept?.format_id ?? ""
+  );
+  const [targetContainer, setTargetContainer] = useState(
+    initialIntercept?.target_container ?? "mp4"
+  );
+  const [segments, setSegments] = useState(defaultSegments);
+  const [downloadSubtitles, setDownloadSubtitles] = useState(false);
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [scheduledAt, setScheduledAt] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Step 3/4 active task tracking
+  const [taskId, setTaskId] = useState<string | null>(initialTaskId);
+  const [task, setTask] = useState<DownloadTask | null>(null);
+  const [showDetails, setShowDetails] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const [expectedSha256, setExpectedSha256] = useState("");
+  const [hideCompleteNextTime, setHideCompleteNextTime] = useState(false);
+
+  // Poll active task during Step 3 (progress) and Step 4 (complete)
+  useEffect(() => {
+    if (!taskId || (step !== "progress" && step !== "complete")) return;
+    let active = true;
+
+    const poll = async () => {
+      try {
+        const list = await api.listDownloads();
+        if (!active) return;
+        const found = list.find((t) => t.id === taskId) || null;
+        if (found) {
+          setTask(found);
+          if (step === "progress" && found.stage === "completed") {
+            if (hideCompleteNextTime) {
+              onClose();
+            } else {
+              // Transition Step 3 -> Step 4 automatically!
+              setStep("complete");
+            }
+          }
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    };
+
+    poll();
+    const timer = setInterval(poll, 300);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [taskId, step, hideCompleteNextTime, onClose]);
+
+  // Step 1: Probe URL
+  const handleProbe = async () => {
+    if (!url.trim()) return;
+    setError(null);
+    setProbing(true);
+    try {
+      const res = await api.probeUrl(url.trim());
+      setProbe(res);
+      setFilename(res.filename);
+      if (res.formats.length > 0) {
+        setSelectedFormat(res.formats[0].format_id);
+        setTargetContainer(res.formats[0].ext || "mp4");
+      }
+      // For standard files, transition immediately to Step 2 ("Info sur fichier téléchargé")
+      if (res.content_type === "standard_file") {
+        setStep("confirm");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  // Step 1 -> Step 2 for streaming video quality selection
+  const handleSelectQualityAndNext = (formatId: string, ext: string) => {
+    setSelectedFormat(formatId);
+    setTargetContainer(ext || "mp4");
+    setStep("confirm");
+  };
+
+  // Step 2 ("Info sur fichier téléchargé") -> Step 3 ("Progression")
+  const handleStartDownload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!url.trim()) return;
+    setError(null);
+    setStarting(true);
+    try {
+      const created = await api.startDownload({
+        url: url.trim(),
+        filename: filename.trim() || undefined,
+        output_dir: outputDir.trim() || undefined,
+        segments,
+        format_id:
+          probe?.content_type === "streaming_video" ? selectedFormat : undefined,
+        target_container:
+          probe?.content_type === "streaming_video" ? targetContainer : undefined,
+        referrer: initialIntercept?.referrer ?? undefined,
+        user_agent: initialIntercept?.user_agent ?? undefined,
+        cookies: initialIntercept?.cookies ?? undefined,
+        download_subtitles: downloadSubtitles,
+        scheduled_at:
+          showSchedule && scheduledAt
+            ? new Date(scheduledAt).toISOString()
+            : undefined,
+      });
+      onTasksChanged();
+      setTaskId(created.id);
+      setTask(created);
+
+      if (created.stage === "scheduled") {
+        onClose();
+      } else {
+        // Close Step 2 and open Step 3 ("Progression du téléchargement")
+        setStep("progress");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const pct =
+    task?.stage === "completed"
+      ? 100
+      : task?.total_bytes && task.total_bytes > 0
+        ? Math.min(
+            100,
+            Math.round((task.downloaded_bytes / task.total_bytes) * 100)
+          )
+        : 0;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal"
+        style={{ width: step === "progress" ? 640 : 560 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* STEP 1: Sélection URL & Définition (e.g. 720p, 1080p...) */}
+        {step === "select" && (
+          <>
+            <div className="modal-header">
+              <span>1. Sélection du média / URL</span>
+              <button type="button" className="btn btn-icon" onClick={onClose}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="field">
+              <label>URL (Fichier, YouTube, Streaming HLS/m3u8...)</label>
+              <div className="row">
+                <input
+                  className="input"
+                  type="url"
+                  placeholder="https://..."
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleProbe}
+                  disabled={probing || !url.trim()}
+                >
+                  <Search size={14} />
+                  {probing ? "Analyse..." : "Analyser"}
+                </button>
+              </div>
+            </div>
+
+            {probe && probe.content_type === "streaming_video" && (
+              <div className="field">
+                <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Film size={14} color="#38bdf8" />
+                  Choisissez la définition / qualité pour continuer :
+                </label>
+                <div
+                  style={{
+                    maxHeight: 220,
+                    overflowY: "auto",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                    padding: 4,
+                    background: "#0f172a",
+                    borderRadius: 8,
+                    border: "1px solid #334155",
+                  }}
+                >
+                  {probe.formats.map((f) => (
+                    <button
+                      key={f.format_id}
+                      type="button"
+                      className="btn"
+                      style={{ justifyContent: "space-between" }}
+                      onClick={() =>
+                        handleSelectQualityAndNext(f.format_id, f.ext)
+                      }
+                    >
+                      <span>{f.label}</span>
+                      <ArrowRight size={14} color="#38bdf8" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {error && <div className="error-box">{error}</div>}
+
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <button type="button" className="btn" onClick={onClose}>
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!url.trim()}
+                onClick={() => {
+                  if (!filename) setFilename("download");
+                  setStep("confirm");
+                }}
+              >
+                Suivant <ArrowRight size={14} />
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* STEP 2: Info sur fichier téléchargé (Démarrer / Enregistrer sous / Connexions) */}
+        {step === "confirm" && (
+          <form
+            onSubmit={handleStartDownload}
+            style={{ display: "flex", flexDirection: "column", gap: 12 }}
+          >
+            <div className="modal-header">
+              <span>2. Info sur fichier téléchargé</span>
+              <button type="button" className="btn btn-icon" onClick={onClose}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="field">
+              <label>URL</label>
+              <input className="input" value={url} readOnly />
+            </div>
+
+            <div className="row">
+              <div className="field" style={{ flex: 2 }}>
+                <label>Enregistrer dans le dossier</label>
+                <input
+                  className="input"
+                  value={outputDir}
+                  onChange={(e) => setOutputDir(e.target.value)}
+                />
+              </div>
+              <div className="field" style={{ flex: 1 }}>
+                <label>Taille estimée</label>
+                <div
+                  className="input"
+                  style={{ display: "flex", alignItems: "center", gap: 6 }}
+                >
+                  <File size={14} color="#38bdf8" />
+                  <span>{formatBytes(probe?.total_bytes)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="row">
+              <div className="field" style={{ flex: 2 }}>
+                <label>Nom du fichier</label>
+                <input
+                  className="input"
+                  value={filename}
+                  onChange={(e) => setFilename(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field" style={{ flex: 1 }}>
+                <label>Connexions (segments)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={segments}
+                  onChange={(e) => setSegments(Number(e.target.value) || 8)}
+                />
+              </div>
+            </div>
+
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12,
+                color: "var(--text-muted)",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={downloadSubtitles}
+                onChange={(e) => setDownloadSubtitles(e.target.checked)}
+              />
+              Télécharger et intégrer les sous-titres (.srt / .vtt) si disponibles
+            </label>
+
+            {showSchedule && (
+              <div className="field">
+                <label>Planifier pour plus tard</label>
+                <input
+                  className="input"
+                  type="datetime-local"
+                  value={scheduledAt}
+                  onChange={(e) => setScheduledAt(e.target.value)}
+                />
+              </div>
+            )}
+
+            {error && <div className="error-box">{error}</div>}
+
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowSchedule((v) => !v)}
+              >
+                <Clock size={14} />
+                {showSchedule ? "Maintenant" : "Plus tard"}
+              </button>
+
+              <div className="row">
+                <button type="button" className="btn" onClick={onClose}>
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={starting}
+                >
+                  <Play size={14} />
+                  {starting ? "Démarrage..." : "Démarrer"}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* STEP 3: Progression du téléchargement (IDM-style per-segment view) */}
+        {step === "progress" && task && (
+          <>
+            <div className="modal-header">
+              <span>
+                {pct}% — {task.filename}
+              </span>
+              <button type="button" className="btn btn-icon" onClick={onClose}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                background: "#0f172a",
+                border: "1px solid #334155",
+                borderRadius: 8,
+                padding: 12,
+                fontSize: 12,
+                display: "grid",
+                gridTemplateColumns: "140px 1fr",
+                gap: "6px 12px",
+              }}
+            >
+              <span style={{ color: "#94a3b8" }}>URL</span>
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+                title={task.url}
+              >
+                {task.url}
+              </span>
+
+              <span style={{ color: "#94a3b8" }}>État</span>
+              <span style={{ color: "#38bdf8", fontWeight: 600 }}>
+                {task.stage === "downloading_file"
+                  ? "Réception des données..."
+                  : task.stage === "assembling_and_muxing"
+                    ? "Assemblage et Muxing..."
+                    : task.stage === "paused"
+                      ? "En pause"
+                      : task.stage === "failed"
+                        ? `Erreur : ${task.error ?? ""}`
+                        : task.stage}
+              </span>
+
+              <span style={{ color: "#94a3b8" }}>Taille du fichier</span>
+              <span>{formatBytes(task.total_bytes)}</span>
+
+              <span style={{ color: "#94a3b8" }}>Téléchargés</span>
+              <span>
+                {formatBytes(task.downloaded_bytes)} ({pct} %)
+              </span>
+
+              <span style={{ color: "#94a3b8" }}>Vitesse (bande passante)</span>
+              <span style={{ color: "#4ade80", fontWeight: 600 }}>
+                {task.speed_bps > 0 ? `${formatBytes(task.speed_bps)}/s` : "—"}
+              </span>
+
+              <span style={{ color: "#94a3b8" }}>Temps restant</span>
+              <span>{formatEta(task.eta_seconds)}</span>
+
+              <span style={{ color: "#94a3b8" }}>Reprise supportée</span>
+              <span>{task.supports_ranges ? "Oui" : "Non"}</span>
+            </div>
+
+            <div className="progress-bar" style={{ height: 12 }}>
+              <div
+                className={`progress-fill ${
+                  task.stage === "failed" ? "failed" : ""
+                }`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowDetails((v) => !v)}
+              >
+                {showDetails ? "<< Masquer détails" : "Détails >>"}
+              </button>
+
+              <div className="row">
+                {task.stage === "paused" || task.stage === "failed" ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => api.resumeDownload(task.id)}
+                  >
+                    <Play size={14} /> Reprendre
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => api.pauseDownload(task.id)}
+                  >
+                    <Pause size={14} /> Pause
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    await api.removeDownload(task.id);
+                    onTasksChanged();
+                    onClose();
+                  }}
+                >
+                  Annuler
+                </button>
+              </div>
+            </div>
+
+            {showDetails && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ fontSize: 11, color: "#94a3b8", textAlign: "center" }}>
+                  Positions de départ et progression par connexion ({task.segments}{" "}
+                  segments)
+                </div>
+
+                {/* Multi-segment visual bar */}
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 2,
+                    height: 12,
+                    background: "#0f172a",
+                    padding: 2,
+                    borderRadius: 4,
+                    border: "1px solid #334155",
+                  }}
+                >
+                  {(task.segment_progress.length > 0
+                    ? task.segment_progress
+                    : Array.from({ length: task.segments }, (_, i) => ({
+                        index: i + 1,
+                        start: 0,
+                        end: 1,
+                        downloaded: 0,
+                        status: "En attente",
+                      }))
+                  ).map((seg) => {
+                    const segTotal = Math.max(1, seg.end - seg.start + 1);
+                    const segPct = Math.min(
+                      100,
+                      Math.round((seg.downloaded / segTotal) * 100)
+                    );
+                    return (
+                      <div
+                        key={seg.index}
+                        style={{
+                          flex: 1,
+                          background: "#1e293b",
+                          borderRadius: 2,
+                          overflow: "hidden",
+                        }}
+                        title={`Connexion ${seg.index}: ${segPct}%`}
+                      >
+                        <div
+                          style={{
+                            width: `${segPct}%`,
+                            height: "100%",
+                            background: "#38bdf8",
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Per-connection table */}
+                {task.segment_progress.length > 0 && (
+                  <div
+                    style={{
+                      maxHeight: 140,
+                      overflowY: "auto",
+                      border: "1px solid #334155",
+                      borderRadius: 6,
+                      background: "#0f172a",
+                    }}
+                  >
+                    <table
+                      style={{
+                        width: "100%",
+                        borderCollapse: "collapse",
+                        fontSize: 11,
+                      }}
+                    >
+                      <thead>
+                        <tr style={{ color: "#94a3b8", textAlign: "left" }}>
+                          <th style={{ padding: "5px 8px" }}>N.</th>
+                          <th style={{ padding: "5px 8px" }}>Téléchargés</th>
+                          <th style={{ padding: "5px 8px" }}>Info</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {task.segment_progress.map((seg) => (
+                          <tr
+                            key={seg.index}
+                            style={{ borderTop: "1px solid #1e293b" }}
+                          >
+                            <td style={{ padding: "4px 8px" }}>{seg.index}</td>
+                            <td style={{ padding: "4px 8px" }}>
+                              {formatBytes(seg.downloaded)}
+                            </td>
+                            <td style={{ padding: "4px 8px", color: "#38bdf8" }}>
+                              {seg.status}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* STEP 4: Téléchargement terminé */}
+        {step === "complete" && task && (
+          <>
+            <div className="modal-header">
+              <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <CheckCircle2 size={18} color="#22c55e" />
+                Téléchargement terminé
+              </span>
+              <button type="button" className="btn btn-icon" onClick={onClose}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ fontSize: 13, color: "#cbd5e1" }}>
+              Téléchargés :{" "}
+              <strong>{formatBytes(task.downloaded_bytes)}</strong> (
+              {task.downloaded_bytes.toLocaleString("fr-FR")} octets)
+            </div>
+
+            <div className="field">
+              <label>Adresse</label>
+              <input className="input" value={task.url} readOnly />
+            </div>
+
+            <div className="field">
+              <label>Fichier enregistré sous</label>
+              <div className="row">
+                <FolderOpen size={16} color="var(--cat-folder)" />
+                <input className="input" value={task.output_path} readOnly />
+              </div>
+            </div>
+
+            {task.sha256 && (
+              <div className="field">
+                <label>Empreinte SHA-256 du fichier</label>
+                <input
+                  className="input"
+                  style={{ fontFamily: "monospace", fontSize: 11 }}
+                  value={task.sha256}
+                  readOnly
+                />
+                <input
+                  className="input"
+                  style={{ fontFamily: "monospace", fontSize: 11 }}
+                  placeholder="Vérifier : collez ici le SHA-256 attendu..."
+                  value={expectedSha256}
+                  onChange={(e) => setExpectedSha256(e.target.value.trim())}
+                />
+                {expectedSha256 && (
+                  <div
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color:
+                        expectedSha256.toLowerCase() === task.sha256.toLowerCase()
+                          ? "var(--success)"
+                          : "var(--danger)",
+                    }}
+                  >
+                    {expectedSha256.toLowerCase() === task.sha256.toLowerCase()
+                      ? "✓ Intégrité vérifiée : le hash SHA-256 est identique"
+                      : "✗ Attention : le hash SHA-256 ne correspond pas"}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12,
+                color: "#94a3b8",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={hideCompleteNextTime}
+                onChange={(e) => setHideCompleteNextTime(e.target.checked)}
+              />
+              Ne plus afficher cette fenêtre
+            </label>
+
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  navigator.clipboard?.writeText(task.output_path);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+              >
+                <Copy size={14} />
+                {copied ? "Chemin copié !" : "Copier le chemin"}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={onClose}>
+                Fermer
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
