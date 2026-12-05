@@ -65,3 +65,11 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.mozilla.geckoview:geckoview-arm64-v8a:161.0.20261130185826")
 }
+
+// GeckoView tire androidx.core 1.19 (exige AGP 9.1) : on garde une version compatible avec la chaîne actuelle
+configurations.all {
+    resolutionStrategy {
+        force("androidx.core:core:1.16.0")
+        force("androidx.core:core-ktx:1.16.0")
+    }
+}
