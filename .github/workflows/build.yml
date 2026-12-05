@@ -44,6 +44,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Test opendm-core
+        run: cargo test -p opendm-core
+
       - name: Build Tauri app & installers
         uses: tauri-apps/tauri-action@v0
         env:

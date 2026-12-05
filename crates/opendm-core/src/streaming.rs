@@ -65,7 +65,7 @@ fn parse_yt_dlp_json(url: &str, info: &Value) -> Result<ProbeResult> {
         .map(|s| s.to_string());
     let duration_seconds = info.get("duration").and_then(|v| v.as_f64());
 
-    let mut formats = Vec::new();
+    let mut formats: Vec<FormatOption> = Vec::new();
     if let Some(arr) = info.get("formats").and_then(|v| v.as_array()) {
         for f in arr {
             let format_id = match f.get("format_id").and_then(|v| v.as_str()) {
@@ -129,9 +129,11 @@ fn parse_yt_dlp_json(url: &str, info: &Value) -> Result<ProbeResult> {
         }
     }
 
-    if formats.is_empty() {
-        formats = default_fallback_formats();
-    }
+    let formats = if formats.is_empty() {
+        default_fallback_formats()
+    } else {
+        curate_formats(&formats)
+    };
 
     let safe_title = title
         .as_deref()
@@ -150,6 +152,124 @@ fn parse_yt_dlp_json(url: &str, info: &Value) -> Result<ProbeResult> {
         duration_seconds,
         formats,
     })
+}
+
+/// Transforme la liste brute de yt-dlp (souvent des dizaines de flux séparés,
+/// pistes audio par langue, etc.) en un menu lisible façon IDM :
+/// une entrée par résolution vidéo (vidéo + audio fusionnés en MP4),
+/// de la meilleure à la plus basse, puis une entrée « audio seul ».
+pub fn curate_formats(raw: &[FormatOption]) -> Vec<FormatOption> {
+    fn height_of(f: &FormatOption) -> Option<u64> {
+        let r = f.resolution.as_deref()?;
+        let h = match r.split_once('x') {
+            Some((_, h)) => h,
+            None => r.trim_end_matches('p'),
+        };
+        h.parse().ok()
+    }
+
+    let best_audio_size = raw
+        .iter()
+        .filter(|f| f.has_audio && !f.has_video)
+        .filter_map(|f| f.filesize_approx)
+        .max();
+
+    let mut heights: Vec<u64> = raw
+        .iter()
+        .filter(|f| f.has_video)
+        .filter_map(height_of)
+        .filter(|h| *h >= 100)
+        .collect();
+    heights.sort_unstable_by(|a, b| b.cmp(a));
+    heights.dedup();
+
+    let mut out = Vec::new();
+    for h in heights {
+        let candidates: Vec<&FormatOption> = raw
+            .iter()
+            .filter(|f| f.has_video && height_of(f) == Some(h))
+            .collect();
+        let muxed_in_one = candidates.iter().all(|f| f.has_audio);
+        let fps = candidates
+            .iter()
+            .filter_map(|f| f.fps)
+            .fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |a| a.max(v))));
+        // Taille estimée : flux vidéo MP4 le plus lourd de cette hauteur (+ audio si séparé).
+        let video_size = candidates
+            .iter()
+            .filter(|f| f.ext == "mp4")
+            .chain(candidates.iter())
+            .filter_map(|f| f.filesize_approx)
+            .next();
+        let size = match (video_size, muxed_in_one) {
+            (Some(v), true) => Some(v),
+            (Some(v), false) => Some(v + best_audio_size.unwrap_or(0)),
+            _ => None,
+        };
+
+        let quality = match h {
+            h if h >= 2160 => format!("{h}p 4K"),
+            h if h >= 1440 => format!("{h}p 2K"),
+            h if h >= 1080 => format!("{h}p Full HD"),
+            h if h >= 720 => format!("{h}p HD"),
+            h => format!("{h}p"),
+        };
+        let fps_tag = match fps {
+            Some(f) if f > 31.0 => format!(" {}fps", f.round() as u64),
+            _ => String::new(),
+        };
+        let size_tag = size.map(|b| format!(" (~{})", human_size(b))).unwrap_or_default();
+
+        out.push(FormatOption {
+            format_id: format!(
+                "bestvideo[height={h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height={h}]+bestaudio/best[height={h}]"
+            ),
+            ext: "mp4".to_string(),
+            resolution: Some(format!("{h}p")),
+            fps,
+            vcodec: None,
+            acodec: None,
+            filesize_approx: size,
+            has_video: true,
+            has_audio: true,
+            label: format!("MP4 • qualité {quality}{fps_tag}{size_tag}"),
+        });
+    }
+
+    if raw.iter().any(|f| f.has_audio) {
+        out.push(FormatOption {
+            format_id: "bestaudio/best".to_string(),
+            ext: "mp3".to_string(),
+            resolution: None,
+            fps: None,
+            vcodec: None,
+            acodec: Some("mp3".to_string()),
+            filesize_approx: best_audio_size,
+            has_video: false,
+            has_audio: true,
+            label: format!(
+                "MP3 • audio seul{}",
+                best_audio_size
+                    .map(|b| format!(" (~{})", human_size(b)))
+                    .unwrap_or_default()
+            ),
+        });
+    }
+
+    if out.is_empty() {
+        default_fallback_formats()
+    } else {
+        out
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_048_576.0;
+    if mb >= 1024.0 {
+        format!("{:.1} Go", mb / 1024.0)
+    } else {
+        format!("{:.0} Mo", mb.max(1.0))
+    }
 }
 
 pub fn default_fallback_formats() -> Vec<FormatOption> {
@@ -397,4 +517,52 @@ fn parse_human_size(s: &str) -> Option<u64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod curate_tests {
+    use super::*;
+
+    fn fmt(id: &str, ext: &str, res: Option<&str>, v: bool, a: bool, size: Option<u64>) -> FormatOption {
+        FormatOption {
+            format_id: id.into(),
+            ext: ext.into(),
+            resolution: res.map(Into::into),
+            fps: Some(25.0),
+            vcodec: None,
+            acodec: None,
+            filesize_approx: size,
+            has_video: v,
+            has_audio: a,
+            label: id.into(),
+        }
+    }
+
+    #[test]
+    fn groups_by_height_best_first_and_drops_language_tracks() {
+        let mut raw: Vec<FormatOption> = (0..10)
+            .map(|i| fmt(&format!("139-{i}"), "m4a", None, false, true, Some(1_000_000)))
+            .collect();
+        raw.push(fmt("140", "m4a", None, false, true, Some(3_000_000)));
+        raw.push(fmt("134", "mp4", Some("640x360"), true, false, Some(10_000_000)));
+        raw.push(fmt("136", "mp4", Some("1280x720"), true, false, Some(40_000_000)));
+        raw.push(fmt("247", "webm", Some("1280x720"), true, false, Some(30_000_000)));
+        raw.push(fmt("18", "mp4", Some("640x360"), true, true, Some(12_000_000)));
+
+        let out = curate_formats(&raw);
+        let labels: Vec<&str> = out.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(out.len(), 3, "{labels:?}");
+        assert!(labels[0].starts_with("MP4 • qualité 720p HD"));
+        assert!(labels[1].starts_with("MP4 • qualité 360p"));
+        assert!(labels[2].starts_with("MP3 • audio seul"));
+        assert!(out[0].format_id.contains("height=720"));
+        assert_eq!(out[0].filesize_approx, Some(43_000_000));
+    }
+
+    #[test]
+    fn falls_back_when_no_heights() {
+        let raw = vec![fmt("x", "mp4", None, true, true, None)];
+        let out = curate_formats(&raw);
+        assert!(out.iter().any(|f| f.has_video));
+    }
 }
