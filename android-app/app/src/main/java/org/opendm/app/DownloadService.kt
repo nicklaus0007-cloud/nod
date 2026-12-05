@@ -8,6 +8,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -23,12 +25,12 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Service de premier plan : exécute les téléchargements yt-dlp, affiche la
- * progression et range les fichiers dans Téléchargements/OpenDM.
+ * Service de premier plan : exécute les téléchargements (yt-dlp + aria2c en 16 connexions),
+ * gère pause / reprise / Wi-Fi uniquement et range les fichiers dans Téléchargements/OpenDM.
  */
 class DownloadService : Service() {
 
-    private val executor = Executors.newFixedThreadPool(2)
+    private val executor = Executors.newFixedThreadPool(3)
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
 
@@ -37,9 +39,12 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         goForeground()
         val id = intent?.getStringExtra(EXTRA_ID)
-        when (intent?.action) {
-            ACTION_CANCEL -> if (id != null) cancel(id)
-            else -> if (id != null) executor.execute { runJob(id) }
+        if (id != null) {
+            when (intent.action) {
+                ACTION_CANCEL -> cancel(id)
+                ACTION_PAUSE -> pause(id)
+                else -> executor.execute { runJob(id) }
+            }
         }
         stopIfIdle()
         return START_NOT_STICKY
@@ -67,7 +72,7 @@ class DownloadService : Service() {
     private fun buildNotification(title: String, text: String, percent: Int): Notification {
         val open = PendingIntent.getActivity(
             this, 0,
-            Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "list"),
+            Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "progress"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val b = NotificationCompat.Builder(this, App.CHANNEL_ID)
@@ -88,82 +93,142 @@ class DownloadService : Service() {
         }
     }
 
-    private fun cancel(id: String) {
-        try { YoutubeDL.getInstance().destroyProcessById(id) } catch (_: Exception) {}
+    private fun pause(id: String) {
         DownloadStore.update(id) {
-            if (it.status == DlItem.STATUS_RUNNING || it.status == DlItem.STATUS_QUEUED) {
+            if (it.status == DlItem.STATUS_RUNNING || it.status == DlItem.STATUS_QUEUED || it.status == DlItem.STATUS_WAITING) {
+                it.status = DlItem.STATUS_PAUSED
+                it.line = "En pause"
+                it.speed = ""
+            }
+        }
+        try { YoutubeDL.getInstance().destroyProcessById(id) } catch (_: Exception) {}
+    }
+
+    private fun cancel(id: String) {
+        DownloadStore.update(id) {
+            if (it.status != DlItem.STATUS_DONE) {
                 it.status = DlItem.STATUS_CANCELED
                 it.line = "Annulé"
             }
         }
+        try { YoutubeDL.getInstance().destroyProcessById(id) } catch (_: Exception) {}
+        File(cacheDir, "dl/$id").deleteRecursively()
+    }
+
+    private fun statusOf(id: String) = DownloadStore.get(id)?.status
+
+    private fun isWifi(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    /** Attend le Wi-Fi si l'option est active. Renvoie false si le téléchargement a été annulé/mis en pause. */
+    private fun waitForWifi(id: String): Boolean {
+        while (Settings.wifiOnly && !isWifi()) {
+            val st = statusOf(id)
+            if (st != DlItem.STATUS_RUNNING && st != DlItem.STATUS_WAITING) return false
+            DownloadStore.update(id, persist = false) { it.status = DlItem.STATUS_WAITING; it.stage = "En attente du Wi-Fi"; it.speed = "" }
+            Thread.sleep(3000)
+        }
+        val st = statusOf(id)
+        if (st != DlItem.STATUS_RUNNING && st != DlItem.STATUS_WAITING) return false
+        DownloadStore.update(id, persist = false) { it.status = DlItem.STATUS_RUNNING; if (it.stage == "En attente du Wi-Fi") it.stage = "" }
+        return true
     }
 
     private fun runJob(id: String) {
         val item = DownloadStore.get(id) ?: return
-        if (item.status == DlItem.STATUS_CANCELED) { stopIfIdle(); return }
+        if (item.status != DlItem.STATUS_QUEUED) { stopIfIdle(); return }
         DownloadStore.update(id) {
-            it.status = DlItem.STATUS_RUNNING; it.progress = 0f; it.error = ""; it.line = "Préparation…"
+            it.status = DlItem.STATUS_RUNNING; it.error = ""; it.line = ""
             it.speed = ""; it.sizeText = ""; it.stage = "Connexion au site…"; it.part = 0; it.eta = -1
         }
         val tmp = File(cacheDir, "dl/$id")
+        tmp.mkdirs()
+        val cookieFile = CookieJar.writeFile(File(cacheDir, "cookies/$id.txt"), item.cookies, item.url)
         try {
-            tmp.deleteRecursively(); tmp.mkdirs()
+            if (!waitForWifi(id)) return
             Engine.ensureInit(application)
 
-            val cookieFile = CookieJar.writeFile(File(cacheDir, "cookies/$id.txt"), item.cookies, item.url)
-            val req = buildRequest(item, tmp, cookieFile)
-            var lastUi = 0L
-            YoutubeDL.getInstance().execute(req, id, false) { progress, eta, line ->
-                val stageChanged = parseLine(id, line)
-                val now = System.currentTimeMillis()
-                if (stageChanged || now - lastUi > 400) {
-                    lastUi = now
-                    DownloadStore.update(id, persist = false) {
-                        if (progress >= 0) it.progress = progress
-                        if (eta >= 0) it.eta = eta
-                        it.line = cleanLine(line)
+            var lastError: Throwable? = null
+            val attempts = if (Settings.turbo) listOf(true, false) else listOf(false)
+            var ok = false
+            for (turbo in attempts) {
+                if (statusOf(id) != DlItem.STATUS_RUNNING) return
+                try {
+                    val req = buildRequest(item, tmp, cookieFile, turbo)
+                    var lastUi = 0L
+                    YoutubeDL.getInstance().execute(req, id, false) { progress, eta, line ->
+                        val parsed = parseLine(id, line)
+                        if (!parsed && progress > 0) {
+                            DownloadStore.update(id, persist = false) { it.progress = progress; if (eta > 0) it.eta = eta }
+                        }
+                        val now = System.currentTimeMillis()
+                        if (now - lastUi > 500) {
+                            lastUi = now
+                            val cur = DownloadStore.get(id)
+                            if (cur != null) {
+                                val txt = if (cur.stage.isNotBlank()) cur.stage
+                                    else listOf(String.format("%.0f %%", cur.progress), cur.speed, if (cur.eta > 0) "reste " + fmtEta(cur.eta) else "")
+                                        .filter { s -> s.isNotBlank() }.joinToString(" · ")
+                                updateNotification(cur.title.ifBlank { "Téléchargement" }, txt, cur.progress.toInt())
+                            }
+                        }
                     }
-                    val cur = DownloadStore.get(id)
-                    val txt = if (cur != null && cur.stage.isNotBlank()) cur.stage
-                        else listOf(String.format("%.0f %%", progress.coerceAtLeast(0f)), cur?.speed ?: "", if (eta > 0) "reste " + fmtEta(eta) else "")
-                            .filter { s -> s.isNotBlank() }.joinToString(" · ")
-                    updateNotification(item.title.ifBlank { "Téléchargement" }, txt, progress.toInt())
+                    ok = true
+                    break
+                } catch (e: YoutubeDL.CanceledException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastError = e
+                    // en mode accéléré, certains sites refusent les connexions multiples : on réessaie en normal
+                    if (statusOf(id) == DlItem.STATUS_RUNNING && turbo) {
+                        DownloadStore.update(id, persist = false) { it.stage = "Nouvel essai en mode normal…"; it.progress = 0f }
+                    }
                 }
             }
+            if (!ok) throw lastError ?: IllegalStateException("Échec")
 
             val files = tmp.walkTopDown().filter { f ->
                 f.isFile && !f.name.endsWith(".part") && !f.name.endsWith(".ytdl") &&
-                    !f.name.endsWith(".temp") && !f.name.contains(".part-Frag")
+                    !f.name.endsWith(".temp") && !f.name.contains(".part-Frag") && !f.name.endsWith(".aria2")
             }.toList()
             if (files.isEmpty()) throw IllegalStateException("Aucun fichier reçu")
 
             val uris = mutableListOf<String>()
             val mimes = mutableListOf<String>()
+            var total = 0L
             for (f in files) {
                 val mime = mimeOf(f.name)
-                val uri = exportToDownloads(f, mime)
-                uris.add(uri.toString()); mimes.add(mime)
+                total += f.length()
+                uris.add(exportToDownloads(f, mime).toString()); mimes.add(mime)
             }
             DownloadStore.update(id) {
                 it.status = DlItem.STATUS_DONE
                 it.progress = 100f
                 it.uris = uris; it.mimes = mimes
-                if (it.title.isBlank() || it.title == it.url) it.title = files.first().nameWithoutExtension
-                it.line = if (files.size > 1) "${files.size} fichiers · Téléchargements/OpenDM" else "Enregistré dans Téléchargements/OpenDM"
+                it.totalBytes = total
+                it.title = if (it.customName.isNotBlank()) it.customName else files.first().nameWithoutExtension
+                it.line = ""; it.stage = ""; it.speed = ""
             }
+            tmp.deleteRecursively()
         } catch (e: YoutubeDL.CanceledException) {
-            DownloadStore.update(id) { it.status = DlItem.STATUS_CANCELED; it.line = "Annulé" }
+            if (statusOf(id) == DlItem.STATUS_RUNNING) DownloadStore.update(id) { it.status = DlItem.STATUS_CANCELED }
         } catch (e: Throwable) {
-            val current = DownloadStore.get(id)
-            if (current?.status != DlItem.STATUS_CANCELED) {
+            val st = statusOf(id)
+            if (st == DlItem.STATUS_RUNNING || st == DlItem.STATUS_WAITING) {
                 DownloadStore.update(id) {
                     it.status = DlItem.STATUS_ERROR
+                    it.stage = ""; it.speed = ""
                     it.error = friendlyError(e.message ?: e.javaClass.simpleName)
                 }
             }
         } finally {
-            tmp.deleteRecursively()
-            File(cacheDir, "cookies/$id.txt").delete()
+            cookieFile?.delete()
+            if (statusOf(id) == DlItem.STATUS_CANCELED || DownloadStore.get(id) == null) tmp.deleteRecursively()
             stopIfIdle()
         }
     }
@@ -193,7 +258,7 @@ class DownloadService : Service() {
         val resolver = contentResolver
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("Impossible d'écrire dans Téléchargements")
-        resolver.openOutputStream(uri)!!.use { out -> src.inputStream().use { it.copyTo(out, 256 * 1024) } }
+        resolver.openOutputStream(uri)!!.use { out -> src.inputStream().use { it.copyTo(out, 512 * 1024) } }
         values.clear()
         values.put(MediaStore.Downloads.IS_PENDING, 0)
         resolver.update(uri, values, null, null)
@@ -203,47 +268,65 @@ class DownloadService : Service() {
     companion object {
         const val ACTION_START = "org.opendm.START"
         const val ACTION_CANCEL = "org.opendm.CANCEL"
+        const val ACTION_PAUSE = "org.opendm.PAUSE"
         const val EXTRA_ID = "id"
         private const val NOTIF_ID = 4242
 
-        fun start(context: Context, id: String) {
-            val i = Intent(context, DownloadService::class.java).setAction(ACTION_START).putExtra(EXTRA_ID, id)
+        private fun send(context: Context, action: String, id: String) {
+            val i = Intent(context, DownloadService::class.java).setAction(action).putExtra(EXTRA_ID, id)
             ContextCompat.startForegroundService(context, i)
         }
 
-        fun cancel(context: Context, id: String) {
-            val i = Intent(context, DownloadService::class.java).setAction(ACTION_CANCEL).putExtra(EXTRA_ID, id)
-            ContextCompat.startForegroundService(context, i)
-        }
+        fun start(context: Context, id: String) = send(context, ACTION_START, id)
+        fun cancel(context: Context, id: String) = send(context, ACTION_CANCEL, id)
+        fun pause(context: Context, id: String) = send(context, ACTION_PAUSE, id)
 
-        fun buildRequest(item: DlItem, outDir: File, cookieFile: File?): YoutubeDLRequest {
+        private fun safeName(s: String): String =
+            s.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").replace(Regex("\\s+"), " ").trim().take(120)
+
+        fun buildRequest(item: DlItem, outDir: File, cookieFile: File?, turbo: Boolean): YoutubeDLRequest {
             val r = YoutubeDLRequest(item.url)
-            r.addOption("-o", outDir.absolutePath + "/%(title).80B [%(id).20B].%(ext)s")
+            val name = if (item.customName.isNotBlank()) safeName(item.customName) else "%(title).80B"
+            r.addOption("-o", outDir.absolutePath + "/" + name + ".%(ext)s")
             r.addOption("--windows-filenames")
             r.addOption("--no-mtime")
             r.addOption("--newline")
+            r.addOption("--continue")
             r.addOption("--retries", "10")
             r.addOption("--fragment-retries", "10")
-            r.addOption("--concurrent-fragments", "4")
+            r.addOption("--socket-timeout", "20")
+            r.addOption("--concurrent-fragments", "8")
             r.addOption("--no-warnings")
             if (item.playlist) r.addOption("--yes-playlist") else r.addOption("--no-playlist")
-            if (item.referer.isNotBlank()) r.addOption("--referer", item.referer)
+            if (item.referer.isNotBlank() && item.referer != item.url) r.addOption("--referer", item.referer)
             if (item.userAgent.isNotBlank()) r.addOption("--user-agent", item.userAgent)
             if (cookieFile != null) r.addOption("--cookies", cookieFile.absolutePath)
+            if (turbo) {
+                // 16 connexions en parallèle pour les fichiers ; les flux HLS gardent 8 fragments simultanés
+                r.addOption("--downloader", "libaria2c.so")
+                r.addOption("--downloader", "m3u8:native")
+                r.addOption(
+                    "--downloader-args",
+                    "aria2c:-x 16 -s 16 -k 1M -j 16 --file-allocation=none --max-tries=5 --retry-wait=2 --console-log-level=warn"
+                )
+            } else {
+                r.addOption("--http-chunk-size", "10M")
+            }
 
-            when (item.mode) {
-                "audio" -> {
+            when {
+                item.mode == "audio" -> {
                     r.addOption("-f", "ba/b")
                     r.addOption("-x")
                     r.addOption("--audio-format", "mp3")
                     r.addOption("--audio-quality", "0")
                 }
-                else -> if (item.mode.toIntOrNull() != null) {
+                item.mode.toIntOrNull() != null -> {
                     val h = item.mode
                     r.addOption("-f", "bv*[height<=$h]+ba/b[height<=$h]/bv*+ba/b")
                     r.addOption("-S", "res,ext:mp4:m4a")
                     r.addOption("--merge-output-format", "mp4")
-                } else {
+                }
+                else -> {
                     r.addOption("-f", "bv*+ba/b")
                     r.addOption("-S", "res,ext:mp4:m4a")
                     r.addOption("--merge-output-format", "mp4")
@@ -262,59 +345,87 @@ class DownloadService : Service() {
             }
         }
 
-        private val progressRe = Regex(
+        // [download]  45.3% of ~ 24.74MiB at  2.09MiB/s ETA 00:07
+        private val nativeRe = Regex(
             "\\[download]\\s+([\\d.]+)%\\s+of\\s+~?\\s*([\\d.]+\\s*[KMGT]?i?B)(?:\\s+at\\s+(\\S+\\s*\\S*?/s))?(?:\\s+ETA\\s+(\\S+))?"
         )
+        // [#2089b0 9.2MiB/24MiB(38%) CN:16 DL:2.1MiB ETA:7s]
+        private val ariaRe = Regex(
+            "\\[#\\w+\\s+([\\d.]+[KMGT]?i?B)/([\\d.]+[KMGT]?i?B)\\((\\d+)%\\)(?:\\s+CN:(\\d+))?(?:\\s+SD:\\d+)?(?:\\s+DL:([\\d.]+[KMGT]?i?B))?(?:\\s+ETA:(\\w+))?"
+        )
 
-        private fun frUnits(s: String): String = s.replace("GiB", " Go").replace("MiB", " Mo")
-            .replace("KiB", " Ko").replace("B/s", "o/s").replace("  ", " ").replace('.', ',').trim()
+        private fun fr(s: String): String = s.replace("GiB", " Go").replace("MiB", " Mo")
+            .replace("KiB", " Ko").replace(Regex("(?<![KMG ])B"), " o").replace("/s", "/s")
+            .replace("  ", " ").replace('.', ',').trim()
 
-        /** Lit une ligne de yt-dlp : débit, taille, étape. Renvoie true si l'étape a changé. */
+        private fun etaSeconds(s: String?): Long {
+            if (s.isNullOrBlank() || s.startsWith("Unknown")) return -1
+            if (s.contains(':')) {
+                val parts = s.split(':').mapNotNull { it.toLongOrNull() }
+                return parts.fold(0L) { acc, v -> acc * 60 + v }
+            }
+            var total = 0L
+            Regex("(\\d+)([hms])").findAll(s).forEach { m ->
+                val v = m.groupValues[1].toLong()
+                total += when (m.groupValues[2]) { "h" -> v * 3600; "m" -> v * 60; else -> v }
+            }
+            return if (total > 0) total else -1
+        }
+
+        /** Lit une ligne du moteur (natif ou aria2c) : %, taille, débit, temps restant, étape. */
         fun parseLine(id: String, line: String): Boolean {
-            var changed = false
-            val m = progressRe.find(line)
-            if (m != null) {
+            ariaRe.find(line)?.let { m ->
+                val done = m.groupValues[1]; val total = m.groupValues[2]
+                val pct = m.groupValues[3].toFloatOrNull() ?: 0f
+                val cn = m.groupValues[4].toIntOrNull() ?: 1
+                val dl = m.groupValues[5]
+                val eta = etaSeconds(m.groupValues[6])
+                DownloadStore.update(id, persist = false) {
+                    it.stage = ""; it.progress = pct; it.eta = eta; it.connections = cn
+                    it.sizeText = fr(done) + " / " + fr(total)
+                    it.speed = if (dl.isNotBlank()) fr(dl) + "/s" else ""
+                    if (it.part == 0) it.part = 1
+                }
+                return true
+            }
+            nativeRe.find(line)?.let { m ->
                 val pct = m.groupValues[1].toFloatOrNull() ?: 0f
                 val total = m.groupValues[2]
                 val speed = m.groupValues[3]
+                val eta = etaSeconds(m.groupValues[4])
                 val num = Regex("[\\d.]+").find(total)?.value?.toFloatOrNull()
                 val unit = total.replace(Regex("[\\d.\\s]"), "")
-                val done = if (num != null) String.format("%.1f", num * pct / 100f) + unit else ""
+                val done = if (num != null) String.format(java.util.Locale.US, "%.2f", num * pct / 100f) + unit else ""
                 DownloadStore.update(id, persist = false) {
-                    if (it.stage.isNotBlank()) changed = true
-                    it.stage = ""
-                    it.sizeText = frUnits(if (done.isNotBlank()) "$done / $total" else total)
-                    it.speed = if (speed.isBlank() || speed.startsWith("Unknown")) "" else frUnits(speed)
+                    it.stage = ""; it.progress = pct; it.eta = eta
+                    it.sizeText = fr(if (done.isNotBlank()) "$done / $total" else total)
+                    it.speed = if (speed.isBlank() || speed.startsWith("Unknown")) "" else fr(speed)
                 }
-                return changed
+                return true
             }
             val stage = when {
-                line.contains("[download] Destination:") -> "PART"
+                line.contains("Destination:") -> "PART"
                 line.contains("[Merger]") -> "Fusion audio + vidéo…"
                 line.contains("[ExtractAudio]") -> "Conversion en MP3…"
                 line.contains("[VideoRemuxer]") || line.contains("[VideoConvertor]") -> "Conversion de la vidéo…"
-                line.contains("[FixupM3u8]") || line.contains("[Fixup") -> "Finalisation…"
-                line.contains("[hlsnative]") || line.contains("[dashsegments]") -> "Téléchargement du flux…"
+                line.contains("[Fixup") -> "Finalisation…"
                 else -> null
             } ?: return false
             DownloadStore.update(id, persist = false) {
                 if (stage == "PART") {
-                    it.part += 1
-                    it.stage = ""
-                    it.progress = 0f
+                    it.part += 1; it.stage = ""; it.progress = 0f
                 } else {
-                    it.stage = stage
-                    it.speed = ""
+                    it.stage = stage; it.speed = ""; it.eta = -1
                 }
             }
             return true
         }
 
-        fun fmtEta(s: Long): String = if (s >= 3600) "${s / 3600} h ${(s % 3600) / 60} min"
-            else if (s >= 60) "${s / 60} min ${s % 60} s" else "$s s"
-
-        fun cleanLine(line: String): String =
-            line.replace(Regex("^\\[[a-zA-Z0-9_:]+]\\s*"), "").trim().take(140)
+        fun fmtEta(s: Long): String = when {
+            s >= 3600 -> "${s / 3600} h ${(s % 3600) / 60} min"
+            s >= 60 -> "${s / 60} min ${s % 60} s"
+            else -> "$s s"
+        }
 
         fun friendlyError(raw: String): String {
             val last = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -322,14 +433,13 @@ class DownloadService : Service() {
             val msg = last.removePrefix("ERROR:").trim()
             val hint = when {
                 msg.contains("Unsupported URL", true) ->
-                    "\n→ Site non reconnu par le lien : ouvre-le dans l'onglet Navigateur, lance la vidéo puis appuie sur Télécharger."
+                    "\n→ Ouvre la page dans le navigateur, lance la vidéo puis touche la bulle rouge."
                 msg.contains("Sign in", true) || msg.contains("login", true) || msg.contains("cookies", true) ->
-                    "\n→ Ce site demande d'être connecté : connecte-toi dans l'onglet Navigateur puis télécharge depuis là."
-                msg.contains("DRM", true) ->
-                    "\n→ Contenu protégé (DRM) : impossible à télécharger."
-                msg.contains("HTTP Error 403", true) ->
-                    "\n→ Accès refusé : réessaie depuis l'onglet Navigateur, ou mets le moteur à jour (menu ⋮)."
-                else -> "\n→ Essaie « Mettre à jour le moteur » (menu ⋮), puis Réessayer."
+                    "\n→ Ce site demande d'être connecté : connecte-toi dans le navigateur de l'appli puis réessaie."
+                msg.contains("DRM", true) -> "\n→ Contenu protégé (DRM) : impossible à télécharger."
+                msg.contains("403", true) ->
+                    "\n→ Le site refuse l'accès direct : lance la vidéo dans le navigateur (après la pub) puis réessaie."
+                else -> "\n→ Réessaie, ou mets le moteur à jour (menu ⋮ du navigateur)."
             }
             return msg.take(400) + hint
         }

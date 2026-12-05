@@ -58,6 +58,7 @@ val ytdlVersion = "0.18.1"
 dependencies {
     implementation("io.github.junkfood02.youtubedl-android:library:$ytdlVersion")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlVersion")
+    implementation("io.github.junkfood02.youtubedl-android:aria2c:$ytdlVersion")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")

@@ -22,19 +22,25 @@ class DlItem(
     var uris: MutableList<String> = mutableListOf(),
     var mimes: MutableList<String> = mutableListOf(),
     var created: Long = System.currentTimeMillis(),
+    var thumb: String = "",
+    var duration: Int = 0,
+    var totalBytes: Long = 0,
+    var customName: String = "",
 ) {
     // infos de progression en direct (non sauvegardées)
     var speed: String = ""
     var sizeText: String = ""
     var stage: String = ""
     var part: Int = 0
+    var connections: Int = 1
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("url", url).put("title", title).put("mode", mode)
         .put("playlist", playlist).put("referer", referer).put("ua", userAgent)
         .put("cookies", cookies).put("status", status).put("progress", progress.toDouble())
         .put("error", error).put("uris", JSONArray(uris)).put("mimes", JSONArray(mimes))
-        .put("created", created)
+        .put("created", created).put("thumb", thumb).put("duration", duration)
+        .put("total", totalBytes).put("customName", customName)
 
     companion object {
         const val STATUS_QUEUED = "queued"
@@ -42,6 +48,8 @@ class DlItem(
         const val STATUS_DONE = "done"
         const val STATUS_ERROR = "error"
         const val STATUS_CANCELED = "canceled"
+        const val STATUS_PAUSED = "paused"
+        const val STATUS_WAITING = "waiting"
 
         fun fromJson(o: JSONObject): DlItem {
             val uris = mutableListOf<String>()
@@ -63,6 +71,10 @@ class DlItem(
                 uris = uris,
                 mimes = mimes,
                 created = o.optLong("created", System.currentTimeMillis()),
+                thumb = o.optString("thumb"),
+                duration = o.optInt("duration", 0),
+                totalBytes = o.optLong("total", 0L),
+                customName = o.optString("customName"),
             )
         }
     }
@@ -84,9 +96,9 @@ object DownloadStore {
                 for (i in 0 until arr.length()) {
                     val it = DlItem.fromJson(arr.getJSONObject(i))
                     // l'appli a été fermée pendant un téléchargement
-                    if (it.status == DlItem.STATUS_RUNNING || it.status == DlItem.STATUS_QUEUED) {
-                        it.status = DlItem.STATUS_ERROR
-                        it.error = "Interrompu (appli fermée). Appuie sur Réessayer."
+                    if (it.status == DlItem.STATUS_RUNNING || it.status == DlItem.STATUS_QUEUED || it.status == DlItem.STATUS_WAITING) {
+                        it.status = DlItem.STATUS_PAUSED
+                        it.line = "Interrompu — touche ▶ pour reprendre"
                     }
                     items.add(it)
                 }
@@ -124,7 +136,7 @@ object DownloadStore {
     }
 
     fun activeCount(): Int = synchronized(items) {
-        items.count { it.status == DlItem.STATUS_RUNNING || it.status == DlItem.STATUS_QUEUED }
+        items.count { it.status == DlItem.STATUS_RUNNING || it.status == DlItem.STATUS_QUEUED || it.status == DlItem.STATUS_WAITING }
     }
 
     fun addListener(l: () -> Unit) { synchronized(listeners) { listeners.add(l) } }

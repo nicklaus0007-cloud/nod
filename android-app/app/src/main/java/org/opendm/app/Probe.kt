@@ -1,0 +1,135 @@
+package org.opendm.app
+
+import android.app.Application
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+
+/**
+ * Analyse des formats disponibles, mise en cache et lancée à l'avance
+ * (dès que la bulle devient rouge) pour que la fenêtre des formats s'ouvre vite.
+ */
+object Probe {
+    class Opt(val label: String, val size: Long, val mode: String, val target: String)
+    class Result(
+        val title: String, val thumb: String, val duration: Int,
+        val opts: List<Opt>, val error: String?,
+    )
+
+    private val pool = Executors.newFixedThreadPool(3)
+    private val futures = ConcurrentHashMap<String, Future<Result>>()
+
+    fun request(
+        app: Application, target: String, referer: String, ua: String, cookies: String,
+        streams: List<String>, titleHint: String,
+    ): Future<Result> {
+        val key = target
+        futures[key]?.let { f ->
+            if (!f.isDone) return f
+            val ok = try { f.get().opts.isNotEmpty() } catch (_: Exception) { false }
+            if (ok) return f
+        }
+        val f = pool.submit(Callable { run(app, target, referer, ua, cookies, streams, titleHint) })
+        futures[key] = f
+        if (futures.size > 30) futures.keys.take(10).forEach { k -> futures.remove(k) }
+        return f
+    }
+
+    private fun run(
+        app: Application, target: String, referer: String, ua: String, cookies: String,
+        streams: List<String>, titleHint: String,
+    ): Result {
+        var error: String? = null
+        try {
+            Engine.ensureInit(app)
+            val info = YoutubeDL.getInstance().getInfo(baseRequest(app, target, referer, ua, cookies))
+            val opts = optionsFrom(info, target)
+            if (opts.isNotEmpty()) {
+                return Result(info.title ?: titleHint, info.thumbnail ?: "", info.duration, opts, null)
+            }
+        } catch (e: Throwable) {
+            error = DownloadService.friendlyError(e.message ?: "Erreur inconnue")
+        }
+        // repli : les vidéos captées pendant la lecture
+        val opts = mutableListOf<Opt>()
+        for (s in streams.take(4)) {
+            if (s.contains(".m3u8") || s.contains(".mpd")) {
+                try {
+                    val info = YoutubeDL.getInstance().getInfo(baseRequest(app, s, referer, ua, cookies))
+                    opts.addAll(optionsFrom(info, s).filter { o -> o.mode != "audio" })
+                } catch (_: Throwable) {
+                    opts.add(Opt("FLUX", 0, "best", s))
+                }
+            } else {
+                val size = headSize(s, referer, ua)
+                if (size in 1 until 3_000_000L) continue // trop petit : sûrement une pub
+                opts.add(Opt("MP4", size, "best", s))
+            }
+        }
+        if (opts.isNotEmpty()) {
+            opts.add(Opt("MP3", 0, "audio", opts.first().target))
+            return Result(titleHint, "", 0, opts.distinctBy { o -> o.label + o.target }, null)
+        }
+        return Result(titleHint, "", 0, emptyList(), error ?: "Aucune vidéo trouvée sur cette page")
+    }
+
+    private fun baseRequest(app: Application, url: String, referer: String, ua: String, cookies: String): YoutubeDLRequest {
+        val req = YoutubeDLRequest(url)
+        req.addOption("--no-playlist")
+        req.addOption("--no-warnings")
+        req.addOption("--socket-timeout", "12")
+        if (referer.isNotBlank() && referer != url) req.addOption("--referer", referer)
+        if (ua.isNotBlank()) req.addOption("--user-agent", ua)
+        CookieJar.writeFile(File(app.cacheDir, "cookies/probe-" + url.hashCode() + ".txt"), cookies, url)?.let { f ->
+            req.addOption("--cookies", f.absolutePath)
+        }
+        return req
+    }
+
+    private fun optionsFrom(info: com.yausername.youtubedl_android.mapper.VideoInfo, target: String): List<Opt> {
+        val formats = info.formats ?: arrayListOf()
+        fun sz(f: com.yausername.youtubedl_android.mapper.VideoFormat) = if (f.fileSize > 0) f.fileSize else f.fileSizeApproximate
+        val audio = formats.filter { f -> f.vcodec == "none" && f.acodec != null && f.acodec != "none" }
+        val audioSize = audio.maxOfOrNull { f -> sz(f) } ?: 0L
+        val byHeight = formats.filter { f -> f.height > 0 && f.vcodec != "none" }
+            .groupBy { f -> f.height }.toSortedMap(compareByDescending { h -> h })
+        val opts = mutableListOf<Opt>()
+        for ((h, list) in byHeight) {
+            val best = list.maxOfOrNull { f -> sz(f) } ?: 0L
+            val hasAudio = list.any { f -> f.acodec != null && f.acodec != "none" }
+            opts.add(Opt("${h}P", best + if (hasAudio || best == 0L) 0L else audioSize, h.toString(), target))
+        }
+        if (opts.isEmpty()) {
+            val s = if (info.fileSize > 0) info.fileSize else info.fileSizeApproximate
+            opts.add(Opt("MEILLEURE", s, "best", target))
+        }
+        opts.add(Opt("MP3", audioSize, "audio", target))
+        return opts
+    }
+
+    fun headSize(u: String, referer: String, ua: String): Long = try {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.requestMethod = "HEAD"
+        c.connectTimeout = 5000; c.readTimeout = 5000
+        if (ua.isNotBlank()) c.setRequestProperty("User-Agent", ua)
+        if (referer.isNotBlank()) c.setRequestProperty("Referer", referer)
+        android.webkit.CookieManager.getInstance().getCookie(u)?.let { ck -> c.setRequestProperty("Cookie", ck) }
+        c.connect()
+        val len = c.contentLengthLong
+        c.disconnect()
+        if (len > 0) len else 0L
+    } catch (_: Exception) { 0L }
+
+    fun fmtSize(b: Long): String = when {
+        b <= 0 -> ""
+        b >= 1_073_741_824L -> String.format("%.2f Go", b / 1_073_741_824.0)
+        b >= 1_048_576L -> String.format("%.2f Mo", b / 1_048_576.0)
+        else -> String.format("%.0f Ko", b / 1024.0)
+    }
+}

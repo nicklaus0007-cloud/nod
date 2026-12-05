@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Handler
 import android.os.Looper
+import androidx.appcompat.app.AppCompatDelegate
+import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlin.concurrent.thread
@@ -18,6 +20,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        AppCompatDelegate.setDefaultNightMode(Settings.themeMode)
         createChannel()
         DownloadStore.load(this)
         thread(name = "opendm-init") {
@@ -73,6 +76,7 @@ object Engine {
             try {
                 YoutubeDL.getInstance().init(app)
                 FFmpeg.getInstance().init(app)
+                try { Aria2c.getInstance().init(app) } catch (_: Throwable) { }
                 ready = true
                 setStatus("Moteur prêt · yt-dlp " + (YoutubeDL.getInstance().versionName(app) ?: ""), true)
             } catch (e: Throwable) {
