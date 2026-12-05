@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:id="@+id/nav_download" android:icon="@android:drawable/stat_sys_download" android:title="Télécharger" />
     <item android:id="@+id/nav_browser" android:icon="@android:drawable/ic_menu_compass" android:title="Navigateur" />
-    <item android:id="@+id/nav_list" android:icon="@android:drawable/ic_menu_agenda" android:title="Mes fichiers" />
+    <item android:id="@+id/nav_list" android:icon="@android:drawable/stat_sys_download" android:title="Téléchargements" />
+    <item android:id="@+id/nav_download" android:icon="@android:drawable/ic_menu_more" android:title="Plus" />
 </menu>

@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -46,6 +48,8 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -76,6 +80,15 @@ class MainActivity : AppCompatActivity() {
     /** médias repérés sur la page ouverte dans le navigateur */
     private val sniffed = LinkedHashSet<String>()
     private var browserStarted = false
+    /** dernier résultat de l'analyse JS de la page */
+    private var pageInfo: JSONObject = JSONObject()
+    private var captured = false
+    private val poller = object : Runnable {
+        override fun run() {
+            if (pageBrowser.visibility == View.VISIBLE) inspectPage(null)
+            App.main.postDelayed(this, 1500)
+        }
+    }
 
     private val storeListener: () -> Unit = { refreshList() }
     private val engineListener: () -> Unit = { refreshEngine() }
@@ -128,13 +141,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupBrowser()
+        if (savedInstanceState == null) {
+            bottomNav.selectedItemId = R.id.nav_browser
+            showPage("browser")
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (pageBrowser.visibility == View.VISIBLE && webView.canGoBack()) {
                     webView.goBack()
-                } else if (pageDownload.visibility != View.VISIBLE) {
-                    bottomNav.selectedItemId = R.id.nav_download
+                } else if (pageBrowser.visibility != View.VISIBLE) {
+                    bottomNav.selectedItemId = R.id.nav_browser
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -157,9 +174,11 @@ class MainActivity : AppCompatActivity() {
         Engine.addListener(engineListener)
         refreshList()
         refreshEngine()
+        App.main.post(poller)
     }
 
     override fun onStop() {
+        App.main.removeCallbacks(poller)
         DownloadStore.removeListener(storeListener)
         Engine.removeListener(engineListener)
         super.onStop()
@@ -234,7 +253,7 @@ class MainActivity : AppCompatActivity() {
             val url = Regex("https?://\\S+").find(text)?.value ?: return
             selectTab("download")
             urlInput.setText(url)
-            askQualityThen { mode -> enqueue(url, mode, false, "", "", "", "") }
+            chooseFormatThen(url, "", "", "", "")
         }
     }
 
@@ -365,7 +384,7 @@ class MainActivity : AppCompatActivity() {
                 if (AdBlock.isAd(u)) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
-                if (AdBlock.isMedia(u)) {
+                if (AdBlock.isMedia(u) || (u.contains("googlevideo.com/videoplayback") && sniffed.isEmpty())) {
                     runOnUiThread { addSniffed(u) }
                 }
                 return null
@@ -373,12 +392,20 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 sniffed.clear()
+                pageInfo = JSONObject()
                 updateFab()
-                addressInput.setText(url)
+                if (!addressInput.hasFocus()) addressInput.setText(url)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                addressInput.setText(url)
+                if (!addressInput.hasFocus()) addressInput.setText(url)
+                inspectPage(null)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                // les sites « appli » (YouTube, TikTok…) changent d'URL sans recharger la page
+                if (!addressInput.hasFocus()) addressInput.setText(url)
+                if (!isReload) { sniffed.clear(); pageInfo = JSONObject(); updateFab() }
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
@@ -431,41 +458,169 @@ class MainActivity : AppCompatActivity() {
         updateFab()
     }
 
+    /** Analyse la page (lecteur vidéo, sources, ID YouTube) puis met à jour le bouton. */
+    private fun inspectPage(then: (() -> Unit)?) {
+        val url = webView.url
+        if (url.isNullOrBlank() || url.startsWith("about:")) { then?.invoke(); return }
+        webView.evaluateJavascript(DETECT_JS) { raw ->
+            try {
+                val str = JSONTokener(raw).nextValue()
+                if (str is String) pageInfo = JSONObject(str)
+            } catch (_: Exception) {
+            }
+            updateFab()
+            then?.invoke()
+        }
+    }
+
+    private fun pageSrcs(): List<String> {
+        val out = mutableListOf<String>()
+        val arr = pageInfo.optJSONArray("srcs") ?: return out
+        for (i in 0 until arr.length()) {
+            val u = arr.optString(i)
+            if (u.startsWith("http") && !out.contains(u)) out.add(u)
+        }
+        return out
+    }
+
+    /** L'URL de la vidéo à donner au moteur pour la page en cours. */
+    private fun pageTarget(): String {
+        val href = pageInfo.optString("href").ifBlank { webView.url ?: "" }
+        val vid = pageInfo.optString("vid")
+        if (vid.isNotBlank() && href.contains("youtube.com")) return "https://www.youtube.com/watch?v=$vid"
+        return href.substringBefore('#').ifBlank { href }
+    }
+
+    private fun isKnownVideoPage(u: String): Boolean = Regex(
+        "(youtube\\.com/(watch|shorts/|live/)|youtu\\.be/|tiktok\\.com/.+/video/|instagram\\.com/(reel|reels|p|tv)/|" +
+            "(twitter|x)\\.com/.+/status/|facebook\\.com/.+/videos?/|facebook\\.com/(reel|watch)|fb\\.watch/|vimeo\\.com/\\d+|" +
+            "dailymotion\\.com/video/|twitch\\.tv/videos/|reddit\\.com/r/.+/comments/|soundcloud\\.com/.+/.+)",
+        RegexOption.IGNORE_CASE
+    ).containsMatchIn(u)
+
     private fun updateFab() {
-        fabGrab.text = if (sniffed.isEmpty()) "Télécharger" else "Télécharger (${sniffed.size})"
+        val vid = pageInfo.optString("vid")
+        val href = pageInfo.optString("href").ifBlank { webView.url ?: "" }
+        captured = sniffed.isNotEmpty() || pageSrcs().isNotEmpty() || vid.isNotBlank() ||
+            pageInfo.optBoolean("playing") || isKnownVideoPage(href)
+        val color = if (captured) Color.parseColor("#EF4444") else Color.parseColor("#475569")
+        fabGrab.backgroundTintList = ColorStateList.valueOf(color)
+        fabGrab.text = if (captured) "Vidéo détectée" else "Télécharger"
     }
 
     private fun grabFromBrowser() {
         val page = webView.url
         if (page.isNullOrBlank() || page.startsWith("about:")) { toast("Ouvre d'abord une page"); return }
-        val ua = webView.settings.userAgentString ?: ""
-        val choices = mutableListOf("Cette page (détection automatique)")
-        val urls = mutableListOf(page)
-        // les .m3u8/.mpd en premier : ce sont les vidéos complètes
-        val ordered = sniffed.sortedBy { u -> if (u.contains(".m3u8") || u.contains(".mpd")) 0 else 1 }
-        for (u in ordered) {
-            val tail = Uri.parse(u).lastPathSegment ?: u
-            val kind = when {
-                u.contains(".m3u8", true) -> "Flux HLS"
-                u.contains(".mpd", true) -> "Flux DASH"
-                Regex("\\.(mp3|m4a|aac|ogg|opus|flac|wav)", RegexOption.IGNORE_CASE).containsMatchIn(u) -> "Audio"
-                else -> "Vidéo"
+        inspectPage {
+            val ua = webView.settings.userAgentString ?: ""
+            val labels = mutableListOf<String>()
+            val urls = mutableListOf<String>()
+            val title = pageInfo.optString("title").ifBlank { webView.title ?: "" }
+            labels.add("Vidéo de la page" + if (title.isNotBlank()) " · " + title.take(40) else "")
+            urls.add(pageTarget())
+            val extra = (pageSrcs() + sniffed.toList()).distinct()
+                .filter { u -> !u.contains("googlevideo.com") } // morceaux YouTube : inutiles seuls
+                .sortedBy { u -> if (u.contains(".m3u8") || u.contains(".mpd")) 0 else 1 }
+            for (u in extra) {
+                val tail = Uri.parse(u).lastPathSegment ?: u
+                val kind = when {
+                    u.contains(".m3u8", true) -> "Flux HLS"
+                    u.contains(".mpd", true) -> "Flux DASH"
+                    Regex("\\.(mp3|m4a|aac|ogg|opus|flac|wav)", RegexOption.IGNORE_CASE).containsMatchIn(u) -> "Audio"
+                    else -> "Fichier vidéo"
+                }
+                labels.add("$kind · " + tail.take(45))
+                urls.add(u)
             }
-            choices.add("$kind · " + tail.take(50))
-            urls.add(u)
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(if (sniffed.isEmpty()) "Rien repéré pour l'instant — lance la vidéo, ou essaie la page" else "Que télécharger ?")
-            .setItems(choices.toTypedArray()) { _, which ->
+            val go: (Int) -> Unit = { which ->
                 val target = urls[which]
-                askQualityThen { mode ->
-                    val cookies = CookieManager.getInstance().getCookie(target) ?: CookieManager.getInstance().getCookie(page) ?: ""
-                    val title = if (which == 0) (webView.title ?: "") else (webView.title ?: "")
-                    enqueue(target, mode, false, page, ua, cookies, title)
+                val cookies = CookieManager.getInstance().getCookie(target) ?: CookieManager.getInstance().getCookie(page) ?: ""
+                chooseFormatThen(target, page, ua, cookies, title)
+            }
+            if (urls.size == 1) go(0) else {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Que télécharger ?")
+                    .setItems(labels.toTypedArray()) { _, which -> go(which) }
+                    .setNegativeButton("Fermer", null)
+                    .show()
+            }
+        }
+    }
+
+    /** Interroge le moteur pour lister les formats réels, puis lance le téléchargement choisi. */
+    private fun chooseFormatThen(target: String, referer: String, ua: String, cookies: String, pageTitle: String) {
+        val bar = ProgressBar(this).apply { isIndeterminate = true; setPadding(40, 40, 40, 40) }
+        var cancelled = false
+        val waiting = MaterialAlertDialogBuilder(this)
+            .setTitle("Recherche des formats…")
+            .setView(bar)
+            .setNegativeButton("Annuler") { _, _ -> cancelled = true }
+            .show()
+        thread {
+            try {
+                Engine.ensureInit(application)
+                val req = YoutubeDLRequest(target)
+                req.addOption("--no-playlist")
+                req.addOption("--no-warnings")
+                if (referer.isNotBlank()) req.addOption("--referer", referer)
+                if (ua.isNotBlank()) req.addOption("--user-agent", ua)
+                if (cookies.isNotBlank()) req.addOption("--add-header", "Cookie:$cookies")
+                val info = YoutubeDL.getInstance().getInfo(req)
+                val formats = info.formats ?: arrayListOf()
+                val audioSize = formats.filter { f -> f.vcodec == "none" && f.acodec != null && f.acodec != "none" }
+                    .maxOfOrNull { f -> if (f.fileSize > 0) f.fileSize else f.fileSizeApproximate } ?: 0L
+                val heights = formats.filter { f -> f.height > 0 && f.vcodec != "none" }
+                    .groupBy { f -> f.height }.toSortedMap(compareByDescending { h -> h })
+                val labels = mutableListOf<String>()
+                val modes = mutableListOf<String>()
+                for ((h, list) in heights) {
+                    val best = list.maxOfOrNull { f -> if (f.fileSize > 0) f.fileSize else f.fileSizeApproximate } ?: 0L
+                    val hasAudio = list.any { f -> f.acodec != null && f.acodec != "none" }
+                    val total = best + if (hasAudio) 0L else audioSize
+                    val fps = list.maxOfOrNull { f -> f.fps } ?: 0
+                    labels.add("${h}p" + (if (fps > 30) " ${fps}i/s" else "") + " · MP4" + (if (total > 0) " · ~" + fmtSize(total) else ""))
+                    modes.add(h.toString())
+                }
+                if (labels.isEmpty()) {
+                    val sz = if (info.fileSize > 0) info.fileSize else info.fileSizeApproximate
+                    labels.add("Meilleure qualité" + if (sz > 0) " · ~" + fmtSize(sz) else "")
+                    modes.add("best")
+                }
+                labels.add("Audio seul · MP3" + if (audioSize > 0) " · ~" + fmtSize(audioSize) else "")
+                modes.add("audio")
+                val title = info.title ?: pageTitle
+                runOnUiThread {
+                    waiting.dismiss()
+                    if (cancelled || isFinishing) return@runOnUiThread
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(title.take(80))
+                        .setItems(labels.toTypedArray()) { _, which ->
+                            enqueue(target, modes[which], false, referer, ua, cookies, title)
+                        }
+                        .setNegativeButton("Annuler", null)
+                        .show()
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    waiting.dismiss()
+                    if (cancelled || isFinishing) return@runOnUiThread
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Formats introuvables")
+                        .setMessage(DownloadService.friendlyError(e.message ?: "Erreur inconnue"))
+                        .setPositiveButton("Essayer quand même") { _, _ ->
+                            enqueue(target, "best", false, referer, ua, cookies, pageTitle)
+                        }
+                        .setNegativeButton("Fermer", null)
+                        .show()
                 }
             }
-            .setNegativeButton("Fermer", null)
-            .show()
+        }
+    }
+
+    private fun fmtSize(b: Long): String = when {
+        b >= 1_073_741_824L -> String.format("%.1f Go", b / 1_073_741_824.0)
+        b >= 1_048_576L -> String.format("%.0f Mo", b / 1_048_576.0)
+        else -> String.format("%.0f Ko", b / 1024.0)
     }
 
     // ---------- Onglet Mes fichiers ----------
@@ -562,5 +717,13 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_TAB = "tab"
+
+        private const val DETECT_JS = """(function(){
+var r={href:location.href,title:document.title||'',vid:'',srcs:[],playing:false};
+try{var p=document.getElementById('movie_player');if(p&&p.getVideoData){var d=p.getVideoData();if(d&&d.video_id){r.vid=d.video_id;if(d.title)r.title=d.title;}}}catch(e){}
+try{if(!r.vid){var m=location.href.match(/[?&]v=([\w-]{11})|shorts\/([\w-]{11})/);if(m)r.vid=m[1]||m[2];}}catch(e){}
+try{var vs=document.querySelectorAll('video,audio,video source,audio source');for(var i=0;i<vs.length;i++){var e=vs[i];var s=e.currentSrc||e.src;if(s&&s.indexOf('http')===0)r.srcs.push(s);if((e.tagName==='VIDEO'||e.tagName==='AUDIO')&&!e.paused&&e.currentTime>0)r.playing=true;}}catch(e){}
+try{var og=document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]');for(var j=0;j<og.length;j++){if(og[j].content)r.srcs.push(og[j].content);}}catch(e){}
+return JSON.stringify(r);})()"""
     }
 }

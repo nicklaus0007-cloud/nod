@@ -26,6 +26,10 @@ class DownloadAdapter(
         val title: TextView = v.findViewById(R.id.itemTitle)
         val progress: ProgressBar = v.findViewById(R.id.itemProgress)
         val status: TextView = v.findViewById(R.id.itemStatus)
+        val statsRow: View = v.findViewById(R.id.itemStatsRow)
+        val percent: TextView = v.findViewById(R.id.itemPercent)
+        val speed: TextView = v.findViewById(R.id.itemSpeed)
+        val eta: TextView = v.findViewById(R.id.itemEta)
         val main: MaterialButton = v.findViewById(R.id.itemMain)
         val share: MaterialButton = v.findViewById(R.id.itemShare)
         val delete: MaterialButton = v.findViewById(R.id.itemDelete)
@@ -43,6 +47,7 @@ class DownloadAdapter(
         h.progress.progress = (it.progress * 10).toInt().coerceIn(0, 1000)
         h.progress.isIndeterminate = it.status == DlItem.STATUS_RUNNING && it.progress <= 0f
         h.share.visibility = View.GONE
+        h.statsRow.visibility = View.GONE
         h.status.setTextColor(ContextCompat.getColor(ctx, R.color.muted))
 
         when (it.status) {
@@ -52,11 +57,19 @@ class DownloadAdapter(
                 h.progress.visibility = View.VISIBLE
             }
             DlItem.STATUS_RUNNING -> {
-                val pct = if (it.progress > 0) String.format("%.1f %%", it.progress) else ""
-                val eta = if (it.eta > 0) " · reste ${fmtEta(it.eta)}" else ""
-                h.status.text = listOf(pct + eta, it.line).filter { s -> s.isNotBlank() }.joinToString("\n")
+                h.statsRow.visibility = View.VISIBLE
+                h.percent.text = if (it.progress > 0) String.format("%.1f %%", it.progress).replace('.', ',') else "0 %"
+                h.speed.text = it.speed
+                h.eta.text = if (it.eta > 0 && it.stage.isBlank()) "reste " + DownloadService.fmtEta(it.eta) else ""
+                val partTxt = if (it.part > 1) "Partie ${it.part} (audio) · " else if (it.part == 1 && it.mode != "audio") "Partie 1 (vidéo) · " else ""
+                h.status.text = when {
+                    it.stage.isNotBlank() -> it.stage
+                    it.sizeText.isNotBlank() -> partTxt + it.sizeText
+                    else -> it.line.ifBlank { "Connexion…" }
+                }
                 h.main.text = "Annuler"
                 h.progress.visibility = View.VISIBLE
+                h.progress.isIndeterminate = it.stage.isNotBlank() || it.progress <= 0f
             }
             DlItem.STATUS_DONE -> {
                 h.status.text = it.line.ifBlank { "Terminé" }

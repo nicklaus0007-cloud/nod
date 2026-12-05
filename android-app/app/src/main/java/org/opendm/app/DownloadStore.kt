@@ -23,6 +23,12 @@ class DlItem(
     var mimes: MutableList<String> = mutableListOf(),
     var created: Long = System.currentTimeMillis(),
 ) {
+    // infos de progression en direct (non sauvegardées)
+    var speed: String = ""
+    var sizeText: String = ""
+    var stage: String = ""
+    var part: Int = 0
+
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("url", url).put("title", title).put("mode", mode)
         .put("playlist", playlist).put("referer", referer).put("ua", userAgent)

@@ -26,7 +26,8 @@
             android:id="@+id/pageDownload"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:fillViewport="true">
+            android:fillViewport="true"
+            android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -190,8 +191,7 @@
         <FrameLayout
             android:id="@+id/pageBrowser"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:visibility="gone">
+            android:layout_height="match_parent">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -257,8 +257,12 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|end"
-                android:layout_margin="18dp"
+                android:layout_marginEnd="16dp"
+                android:layout_marginBottom="20dp"
                 android:text="Télécharger"
+                android:textColor="#FFFFFF"
+                app:iconTint="#FFFFFF"
+                app:backgroundTint="#475569"
                 app:icon="@android:drawable/stat_sys_download" />
         </FrameLayout>
 

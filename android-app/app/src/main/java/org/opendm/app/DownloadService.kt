@@ -103,6 +103,7 @@ class DownloadService : Service() {
         if (item.status == DlItem.STATUS_CANCELED) { stopIfIdle(); return }
         DownloadStore.update(id) {
             it.status = DlItem.STATUS_RUNNING; it.progress = 0f; it.error = ""; it.line = "Préparation…"
+            it.speed = ""; it.sizeText = ""; it.stage = "Connexion au site…"; it.part = 0; it.eta = -1
         }
         val tmp = File(cacheDir, "dl/$id")
         try {
@@ -112,15 +113,20 @@ class DownloadService : Service() {
             val req = buildRequest(item, tmp)
             var lastUi = 0L
             YoutubeDL.getInstance().execute(req, id, false) { progress, eta, line ->
+                val stageChanged = parseLine(id, line)
                 val now = System.currentTimeMillis()
-                if (now - lastUi > 400) {
+                if (stageChanged || now - lastUi > 400) {
                     lastUi = now
                     DownloadStore.update(id, persist = false) {
                         if (progress >= 0) it.progress = progress
-                        it.eta = eta
+                        if (eta >= 0) it.eta = eta
                         it.line = cleanLine(line)
                     }
-                    updateNotification(item.title.ifBlank { "Téléchargement" }, cleanLine(line), progress.toInt())
+                    val cur = DownloadStore.get(id)
+                    val txt = if (cur != null && cur.stage.isNotBlank()) cur.stage
+                        else listOf(String.format("%.0f %%", progress.coerceAtLeast(0f)), cur?.speed ?: "", if (eta > 0) "reste " + fmtEta(eta) else "")
+                            .filter { s -> s.isNotBlank() }.joinToString(" · ")
+                    updateNotification(item.title.ifBlank { "Téléchargement" }, txt, progress.toInt())
                 }
             }
 
@@ -230,13 +236,12 @@ class DownloadService : Service() {
                     r.addOption("--audio-format", "mp3")
                     r.addOption("--audio-quality", "0")
                 }
-                "1080", "720", "480" -> {
+                else -> if (item.mode.toIntOrNull() != null) {
                     val h = item.mode
                     r.addOption("-f", "bv*[height<=$h]+ba/b[height<=$h]/bv*+ba/b")
-                    r.addOption("-S", "ext:mp4:m4a")
+                    r.addOption("-S", "res,ext:mp4:m4a")
                     r.addOption("--merge-output-format", "mp4")
-                }
-                else -> {
+                } else {
                     r.addOption("-f", "bv*+ba/b")
                     r.addOption("-S", "res,ext:mp4:m4a")
                     r.addOption("--merge-output-format", "mp4")
@@ -254,6 +259,57 @@ class DownloadService : Service() {
                 else -> "application/octet-stream"
             }
         }
+
+        private val progressRe = Regex(
+            "\\[download]\\s+([\\d.]+)%\\s+of\\s+~?\\s*([\\d.]+\\s*[KMGT]?i?B)(?:\\s+at\\s+(\\S+\\s*\\S*?/s))?(?:\\s+ETA\\s+(\\S+))?"
+        )
+
+        private fun frUnits(s: String): String = s.replace("GiB", " Go").replace("MiB", " Mo")
+            .replace("KiB", " Ko").replace("B/s", "o/s").replace("  ", " ").replace('.', ',').trim()
+
+        /** Lit une ligne de yt-dlp : débit, taille, étape. Renvoie true si l'étape a changé. */
+        fun parseLine(id: String, line: String): Boolean {
+            var changed = false
+            val m = progressRe.find(line)
+            if (m != null) {
+                val pct = m.groupValues[1].toFloatOrNull() ?: 0f
+                val total = m.groupValues[2]
+                val speed = m.groupValues[3]
+                val num = Regex("[\\d.]+").find(total)?.value?.toFloatOrNull()
+                val unit = total.replace(Regex("[\\d.\\s]"), "")
+                val done = if (num != null) String.format("%.1f", num * pct / 100f) + unit else ""
+                DownloadStore.update(id, persist = false) {
+                    if (it.stage.isNotBlank()) changed = true
+                    it.stage = ""
+                    it.sizeText = frUnits(if (done.isNotBlank()) "$done / $total" else total)
+                    it.speed = if (speed.isBlank() || speed.startsWith("Unknown")) "" else frUnits(speed)
+                }
+                return changed
+            }
+            val stage = when {
+                line.contains("[download] Destination:") -> "PART"
+                line.contains("[Merger]") -> "Fusion audio + vidéo…"
+                line.contains("[ExtractAudio]") -> "Conversion en MP3…"
+                line.contains("[VideoRemuxer]") || line.contains("[VideoConvertor]") -> "Conversion de la vidéo…"
+                line.contains("[FixupM3u8]") || line.contains("[Fixup") -> "Finalisation…"
+                line.contains("[hlsnative]") || line.contains("[dashsegments]") -> "Téléchargement du flux…"
+                else -> null
+            } ?: return false
+            DownloadStore.update(id, persist = false) {
+                if (stage == "PART") {
+                    it.part += 1
+                    it.stage = ""
+                    it.progress = 0f
+                } else {
+                    it.stage = stage
+                    it.speed = ""
+                }
+            }
+            return true
+        }
+
+        fun fmtEta(s: Long): String = if (s >= 3600) "${s / 3600} h ${(s % 3600) / 60} min"
+            else if (s >= 60) "${s / 60} min ${s % 60} s" else "$s s"
 
         fun cleanLine(line: String): String =
             line.replace(Regex("^\\[[a-zA-Z0-9_:]+]\\s*"), "").trim().take(140)
