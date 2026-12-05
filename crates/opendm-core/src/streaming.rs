@@ -236,6 +236,22 @@ pub fn curate_formats(raw: &[FormatOption]) -> Vec<FormatOption> {
         });
     }
 
+    // Vidéo sans résolution connue (certains sites) : proposer la meilleure qualité.
+    if out.is_empty() && raw.iter().any(|f| f.has_video) {
+        out.push(FormatOption {
+            format_id: "bestvideo+bestaudio/best".to_string(),
+            ext: "mp4".to_string(),
+            resolution: Some("Best".to_string()),
+            fps: None,
+            vcodec: None,
+            acodec: None,
+            filesize_approx: None,
+            has_video: true,
+            has_audio: true,
+            label: "MP4 • meilleure qualité".to_string(),
+        });
+    }
+
     if raw.iter().any(|f| f.has_audio) {
         out.push(FormatOption {
             format_id: "bestaudio/best".to_string(),
