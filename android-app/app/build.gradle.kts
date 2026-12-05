@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "org.opendm.app"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "org.opendm.downloader"
@@ -63,4 +63,5 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.google.android.material:material:1.12.0")
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:161.0.20261130185826")
 }

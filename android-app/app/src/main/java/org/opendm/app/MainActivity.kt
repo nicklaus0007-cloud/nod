@@ -152,6 +152,11 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        if (!isChangingConfigurations) browser.saveTabs()
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
@@ -335,6 +340,7 @@ class MainActivity : AppCompatActivity() {
         m.menu.add(0, 4, 3, "Coller un lien et télécharger")
         m.menu.add(0, 5, 4, "Paramètres")
         m.menu.add(0, 6, 5, "Comment télécharger")
+        m.menu.add(0, 7, 3, "Extensions")
         m.setOnMenuItemClickListener { mi ->
             when (mi.itemId) {
                 1 -> browser.reload()
@@ -343,6 +349,7 @@ class MainActivity : AppCompatActivity() {
                 4 -> pasteAndDownload()
                 5 -> settingsDialog()
                 6 -> showHowTo()
+                7 -> browser.showExtensions()
             }
             true
         }
@@ -490,6 +497,33 @@ class MainActivity : AppCompatActivity() {
             s.setOnCheckedChangeListener { _, b -> set(b) }
             box.addView(s)
         }
+        fun title(t: String) {
+            val v = TextView(this)
+            v.text = t
+            v.setPadding(0, pad, 0, 4)
+            v.setTextColor(ContextCompat.getColor(this, R.color.muted))
+            box.addView(v)
+        }
+        var pendingEngine: String? = null
+        title("Navigateur intégré")
+        val rgEngine = RadioGroup(this)
+        listOf("chrome" to "Chrome (moteur du téléphone, plus léger)", "firefox" to "Firefox (avec extensions)").forEachIndexed { i, (k, label) ->
+            val rb = RadioButton(this); rb.id = 2000 + i; rb.text = label; rgEngine.addView(rb)
+            if (Settings.engine == k) rgEngine.check(rb.id)
+        }
+        rgEngine.setOnCheckedChangeListener { _, id -> pendingEngine = if (id == 2001) "firefox" else "chrome" }
+        box.addView(rgEngine)
+
+        title("Moteur de recherche")
+        val rgSearch = RadioGroup(this)
+        Settings.searchEngines.forEachIndexed { i, (k, label) ->
+            val rb = RadioButton(this); rb.id = 3000 + i; rb.text = label; rgSearch.addView(rb)
+            if (Settings.search == k) rgSearch.check(rb.id)
+        }
+        rgSearch.setOnCheckedChangeListener { _, id -> Settings.search = Settings.searchEngines[id - 3000].first }
+        box.addView(rgSearch)
+
+        title("Téléchargements")
         sw("Bloqueur de publicités", Settings.adblock) { Settings.adblock = it }
         sw("Téléchargement accéléré (16 connexions)", Settings.turbo) { Settings.turbo = it }
         sw("Télécharger en Wi-Fi uniquement", Settings.wifiOnly) { Settings.wifiOnly = it }
@@ -525,9 +559,20 @@ class MainActivity : AppCompatActivity() {
         engine.setTextColor(ContextCompat.getColor(this, R.color.muted))
         box.addView(engine)
 
+        val scroll = android.widget.ScrollView(this)
+        scroll.addView(box)
         MaterialAlertDialogBuilder(this)
             .setTitle("Paramètres")
-            .setView(box)
+            .setView(scroll)
+            .setOnDismissListener {
+                val e = pendingEngine
+                if (e != null && e != Settings.engine) {
+                    Settings.engine = e
+                    toast(if (e == "firefox") "Passage au moteur Firefox…" else "Passage au moteur Chrome…")
+                    browser.destroyAll()
+                    recreate()
+                }
+            }
             .setPositiveButton("Fermer", null)
             .setNeutralButton("Mettre à jour le moteur") { _, _ ->
                 toast("Mise à jour du moteur…")

@@ -23,4 +23,37 @@ object Settings {
     var themeMode: Int
         get() = p.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         set(v) = p.edit().putInt("theme", v).apply()
+
+    /** Moteur du navigateur intégré : "chrome" (WebView du téléphone) ou "firefox" (GeckoView). */
+    var engine: String
+        get() = p.getString("engine", "chrome") ?: "chrome"
+        set(v) = p.edit().putString("engine", v).apply()
+
+    /** Moteur de recherche de la barre d'adresse. */
+    var search: String
+        get() = p.getString("search", "google") ?: "google"
+        set(v) = p.edit().putString("search", v).apply()
+
+    val searchEngines = listOf(
+        "google" to "Google",
+        "duckduckgo" to "DuckDuckGo",
+        "bing" to "Bing",
+        "qwant" to "Qwant",
+        "startpage" to "Startpage",
+        "brave" to "Brave Search",
+        "ecosia" to "Ecosia",
+    )
+
+    fun searchUrl(q: String): String {
+        val e = android.net.Uri.encode(q)
+        return when (search) {
+            "duckduckgo" -> "https://duckduckgo.com/?q=$e"
+            "bing" -> "https://www.bing.com/search?q=$e"
+            "qwant" -> "https://www.qwant.com/?q=$e"
+            "startpage" -> "https://www.startpage.com/do/search?q=$e"
+            "brave" -> "https://search.brave.com/search?q=$e"
+            "ecosia" -> "https://www.ecosia.org/search?q=$e"
+            else -> "https://www.google.com/search?q=$e"
+        }
+    }
 }

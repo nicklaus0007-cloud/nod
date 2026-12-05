@@ -20,6 +20,8 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // le moteur Firefox lance ses propres processus : on n'initialise l'appli que dans le processus principal
+        if (getProcessName() != packageName) return
         AppCompatDelegate.setDefaultNightMode(Settings.themeMode)
         createChannel()
         DownloadStore.load(this)

@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "OpenDM",
+  "version": "1.0",
+  "description": "Détection des vidéos et bloqueur de pubs d'OpenDM",
+  "browser_specific_settings": { "gecko": { "id": "opendm@opendm.org" } },
+  "permissions": [
+    "nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons",
+    "webRequest", "webRequestBlocking", "cookies", "tabs", "<all_urls>"
+  ],
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_idle", "all_frames": false }
+  ]
+}

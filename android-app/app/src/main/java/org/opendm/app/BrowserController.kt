@@ -35,20 +35,13 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import org.mozilla.geckoview.WebExtensionController
 import java.io.ByteArrayInputStream
 
 /** Navigateur à onglets avec page d'accueil, bloqueur de pubs et détection des vidéos. */
-class BrowserController(private val act: MainActivity) {
+class BrowserController(private val act: MainActivity) : EngineTab.Host {
 
-    inner class Tab {
-        val web: WebView = createWebView(this)
-        val sniffed = LinkedHashSet<String>()
-        var info = JSONObject()
-        var home = true
-        var lastPrefetch = ""
-    }
-
-    private val tabs = mutableListOf<Tab>()
+    private val tabs = mutableListOf<EngineTab>()
     private var current = 0
     private val prefs = act.getSharedPreferences("browser", 0)
 
@@ -67,7 +60,9 @@ class BrowserController(private val act: MainActivity) {
 
     private var wasCaptured = false
 
-    val tab: Tab get() = tabs[current]
+    val tab: EngineTab get() = tabs[current]
+
+    private fun makeTab(): EngineTab = if (Settings.engine == "firefox") GeckoTab(act, this) else WebTab(act, this)
 
     fun setup() {
         tabCount.setOnClickListener { showTabs() }
@@ -85,7 +80,8 @@ class BrowserController(private val act: MainActivity) {
             Settings.adblock = !Settings.adblock
             refreshAdblockIcon()
             act.toast(if (Settings.adblock) "Bloqueur de pubs activé" else "Bloqueur de pubs désactivé")
-            if (!tab.home) tab.web.reload()
+            tabs.forEach { t -> t.applyConfig() }
+            if (!tab.home) tab.reload()
         }
         refreshAdblockIcon()
         fab.setOnClickListener { grab() }
@@ -105,30 +101,31 @@ class BrowserController(private val act: MainActivity) {
     private fun restoreTabs() {
         val arr = try { JSONArray(prefs.getString("tabs", "[]")) } catch (_: Exception) { JSONArray() }
         for (i in 0 until arr.length()) {
-            val t = Tab()
+            val t = makeTab()
             tabs.add(t)
             val u = arr.optString(i)
-            if (u.isNotBlank()) { t.home = false; t.web.loadUrl(u) }
+            if (u.isNotBlank()) { t.home = false; t.load(u) }
         }
-        if (tabs.isEmpty()) tabs.add(Tab())
+        if (tabs.isEmpty()) tabs.add(makeTab())
         current = prefs.getInt("current", 0).coerceIn(0, tabs.size - 1)
         showCurrent()
     }
 
     fun saveTabs() {
+        if (destroyed) return
         val arr = JSONArray()
-        tabs.forEach { t -> arr.put(if (t.home) "" else (t.web.url ?: "")) }
+        tabs.forEach { t -> arr.put(if (t.home) "" else (t.url ?: "")) }
         prefs.edit().putString("tabs", arr.toString()).putInt("current", current).apply()
     }
 
     private fun showCurrent() {
         webHolder.removeAllViews()
         val t = tab
-        (t.web.parent as? ViewGroup)?.removeView(t.web)
-        webHolder.addView(t.web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        (t.view.parent as? ViewGroup)?.removeView(t.view)
+        webHolder.addView(t.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         homeView.visibility = if (t.home) View.VISIBLE else View.GONE
         if (t.home) buildRecent()
-        address.setText(if (t.home) "" else (t.web.url ?: ""))
+        address.setText(if (t.home) "" else (t.url ?: ""))
         tabCount.text = tabs.size.toString()
         progress.visibility = View.INVISIBLE
         updateFab()
@@ -136,17 +133,17 @@ class BrowserController(private val act: MainActivity) {
     }
 
     fun newTab(url: String?) {
-        val t = Tab()
+        val t = makeTab()
         tabs.add(t)
         current = tabs.size - 1
-        if (!url.isNullOrBlank()) { t.home = false; t.web.loadUrl(url) }
+        if (!url.isNullOrBlank()) { t.home = false; t.load(url) }
         showCurrent()
     }
 
     private fun closeTab(i: Int) {
         val t = tabs.removeAt(i)
-        t.web.destroy()
-        if (tabs.isEmpty()) tabs.add(Tab())
+        t.destroy()
+        if (tabs.isEmpty()) tabs.add(makeTab())
         if (current >= tabs.size) current = tabs.size - 1
         else if (i < current) current--
         showCurrent()
@@ -160,8 +157,8 @@ class BrowserController(private val act: MainActivity) {
             list.removeAllViews()
             tabs.forEachIndexed { i, t ->
                 val row = LayoutInflater.from(act).inflate(R.layout.item_tab, list, false)
-                val url = if (t.home) "" else (t.web.url ?: "")
-                row.findViewById<TextView>(R.id.tabTitle).text = if (t.home) "Accueil" else (t.web.title ?: url)
+                val url = if (t.home) "" else (t.url ?: "")
+                row.findViewById<TextView>(R.id.tabTitle).text = if (t.home) "Accueil" else (t.title ?: url)
                 row.findViewById<TextView>(R.id.tabUrl).text = if (t.home) "Nouvel onglet" else url
                 val host = Uri.parse(url).host
                 val icon = row.findViewById<ImageView>(R.id.tabIcon)
@@ -179,7 +176,7 @@ class BrowserController(private val act: MainActivity) {
         v.findViewById<MaterialButton>(R.id.btnNewTab).setOnClickListener { newTab(null); dlg.dismiss() }
         v.findViewById<MaterialButton>(R.id.btnCloseOthers).setOnClickListener {
             val keep = tab
-            tabs.filter { t -> t !== keep }.forEach { t -> t.web.destroy() }
+            tabs.filter { t -> t !== keep }.forEach { t -> t.destroy() }
             tabs.clear(); tabs.add(keep); current = 0
             showCurrent(); dlg.dismiss()
         }
@@ -195,11 +192,11 @@ class BrowserController(private val act: MainActivity) {
         val url = when {
             t.startsWith("http://") || t.startsWith("https://") -> t
             !t.contains(' ') && t.contains('.') -> "https://$t"
-            else -> "https://www.google.com/search?q=" + Uri.encode(t)
+            else -> Settings.searchUrl(t)
         }
         tab.home = false
         homeView.visibility = View.GONE
-        tab.web.loadUrl(url)
+        tab.load(url)
         address.setText(url)
         homeSearch.setText("")
         hideKeyboard()
@@ -215,11 +212,13 @@ class BrowserController(private val act: MainActivity) {
         saveTabs()
     }
 
-    fun canGoBack(): Boolean = !tab.home && tab.web.canGoBack()
-    fun goBack() = tab.web.goBack()
+    fun canGoBack(): Boolean = !tab.home && tab.canGoBack()
+    fun goBack() = tab.goBack()
     fun isHome(): Boolean = tab.home
-    fun reload() { if (!tab.home) tab.web.reload() }
-    fun forward() { if (!tab.home && tab.web.canGoForward()) tab.web.goForward() }
+    fun reload() { if (!tab.home) tab.reload() }
+    fun forward() { if (!tab.home) tab.goForward() }
+    private var destroyed = false
+    fun destroyAll() { saveTabs(); destroyed = true; tabs.forEach { t -> t.destroy() } }
 
     private val shortcuts = listOf(
         "YouTube" to "https://m.youtube.com",
@@ -281,98 +280,53 @@ class BrowserController(private val act: MainActivity) {
         }
     }
 
-    // ---------------- WebView ----------------
+    // ---------------- Événements des onglets ----------------
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(t: Tab): WebView {
-        val w = WebView(act)
-        val s = w.settings
-        s.javaScriptEnabled = true
-        s.domStorageEnabled = true
-        s.mediaPlaybackRequiresUserGesture = true
-        s.loadWithOverviewMode = true
-        s.useWideViewPort = true
-        s.builtInZoomControls = true
-        s.displayZoomControls = false
-        s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        s.setSupportMultipleWindows(true)
-        s.javaScriptCanOpenWindowsAutomatically = false
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+    override fun onUrl(t: EngineTab, url: String, newPage: Boolean) {
+        if (t !== tab) return
+        if (!address.hasFocus() && !t.home) address.setText(url)
+        updateFab()
+    }
 
-        w.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val u = request.url.toString()
-                if (!u.startsWith("http://") && !u.startsWith("https://")) return true
-                if (Settings.adblock && AdBlock.isAd(u)) return true
-                return false
-            }
+    override fun onPageFinished(t: EngineTab, url: String) {
+        if (t === tab && !address.hasFocus() && !t.home) address.setText(url)
+        recordRecent(url, t.title)
+        if (t === tab) inspect(null)
+        saveTabs()
+    }
 
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                val u = request.url.toString()
-                if (Settings.adblock && AdBlock.isAd(u)) {
-                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                }
-                if (!AdBlock.isAdMedia(u) && AdBlock.isMedia(u)) {
-                    App.main.post {
-                        if (t.sniffed.size < 40 && t.sniffed.add(u) && t === tab) updateFab()
-                    }
-                }
-                return null
-            }
+    override fun onProgress(t: EngineTab, p: Int) {
+        if (t !== tab) return
+        progress.progress = p
+        progress.visibility = if (p >= 100 || t.home) View.INVISIBLE else View.VISIBLE
+    }
 
-            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                t.sniffed.clear(); t.info = JSONObject(); t.lastPrefetch = ""
-                if (t === tab) { if (!address.hasFocus()) address.setText(url); updateFab() }
-            }
+    override fun onMedia(t: EngineTab, url: String) {
+        if (url.isBlank() || AdBlock.isAdMedia(url)) return
+        if (t.sniffed.size < 40 && t.sniffed.add(url) && t === tab) updateFab()
+    }
 
-            override fun onPageFinished(view: WebView, url: String) {
-                if (t === tab && !address.hasFocus() && !t.home) address.setText(url)
-                recordRecent(url, view.title)
-                if (t === tab) inspect(null)
-                saveTabs()
-            }
+    override fun onInfo(t: EngineTab) { if (t === tab) updateFab() }
 
-            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                if (t === tab && !address.hasFocus() && !t.home) address.setText(url)
-                if (!isReload) { t.sniffed.clear(); t.info = JSONObject(); t.lastPrefetch = ""; if (t === tab) updateFab() }
-            }
+    override fun onDownload(t: EngineTab, url: String, ua: String, disposition: String?, mime: String?) {
+        val name = URLUtil.guessFileName(url, disposition, mime)
+        val page = t.url ?: ""
+        t.cookies(listOf(page, url)) { ck ->
+            act.openFormatSheet(url, page, ua, ck, name.substringBeforeLast('.'), emptyList())
         }
-        w.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, newProgress: Int) {
-                if (t !== tab) return
-                progress.progress = newProgress
-                progress.visibility = if (newProgress >= 100 || t.home) View.INVISIBLE else View.VISIBLE
-            }
-
-            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean = false
-        }
-        w.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-            val name = URLUtil.guessFileName(url, contentDisposition, mimetype)
-            val page = w.url ?: ""
-            act.openFormatSheet(url, page, userAgent, CookieJar.collect(page, url), name.substringBeforeLast('.'), emptyList())
-        }
-        return w
     }
 
     // ---------------- Détection vidéo ----------------
 
     /** Analyse la page en cours (lecteur, sources, ID YouTube), puis met à jour la bulle. */
     fun inspect(then: (() -> Unit)?) {
+        if (destroyed) return
         val t = tab
-        if (t.home || t.web.url.isNullOrBlank()) { updateFab(); then?.invoke(); return }
-        t.web.evaluateJavascript(DETECT_JS) { raw ->
-            try {
-                val str = JSONTokener(raw).nextValue()
-                if (str is String) t.info = JSONObject(str)
-            } catch (_: Exception) {
-            }
-            if (t === tab) updateFab()
-            then?.invoke()
-        }
+        if (t.home || t.url.isNullOrBlank()) { updateFab(); then?.invoke(); return }
+        t.inspect { if (t === tab) updateFab(); then?.invoke() }
     }
 
-    private fun pageSrcs(t: Tab): List<String> {
+    private fun pageSrcs(t: EngineTab): List<String> {
         val out = mutableListOf<String>()
         val arr = t.info.optJSONArray("srcs") ?: return out
         for (i in 0 until arr.length()) {
@@ -382,14 +336,14 @@ class BrowserController(private val act: MainActivity) {
         return out
     }
 
-    private fun target(t: Tab): String {
-        val href = t.info.optString("href").ifBlank { t.web.url ?: "" }
+    private fun target(t: EngineTab): String {
+        val href = t.info.optString("href").ifBlank { t.url ?: "" }
         val vid = t.info.optString("vid")
         if (vid.isNotBlank() && href.contains("youtube.com")) return "https://www.youtube.com/watch?v=$vid"
         return href.substringBefore('#').ifBlank { href }
     }
 
-    private fun streams(t: Tab): List<String> = (pageSrcs(t) + t.sniffed.toList()).distinct()
+    private fun streams(t: EngineTab): List<String> = (pageSrcs(t) + t.sniffed.toList()).distinct()
         .filter { u -> !u.contains("googlevideo.com") && !AdBlock.isAdMedia(u) }
         .sortedBy { u -> if (u.contains(".m3u8") || u.contains(".mpd")) 0 else 1 }
 
@@ -401,10 +355,11 @@ class BrowserController(private val act: MainActivity) {
     ).containsMatchIn(u)
 
     fun updateFab() {
+        if (destroyed) return
         val t = tab
         if (t.home) { fab.visibility = View.GONE; return }
         fab.visibility = View.VISIBLE
-        val href = t.info.optString("href").ifBlank { t.web.url ?: "" }
+        val href = t.info.optString("href").ifBlank { t.url ?: "" }
         val captured = t.sniffed.isNotEmpty() || pageSrcs(t).isNotEmpty() || t.info.optString("vid").isNotBlank() ||
             t.info.optBoolean("playing") || isKnownVideoPage(href)
         fab.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(act, if (captured) R.color.fabHot else R.color.fabIdle))
@@ -418,28 +373,120 @@ class BrowserController(private val act: MainActivity) {
     }
 
     /** Lance l'analyse des formats en arrière-plan dès qu'une vidéo est repérée. */
-    private fun prefetch(t: Tab) {
+    private fun prefetch(t: EngineTab) {
         val target = target(t)
         if (target.isBlank() || target == t.lastPrefetch) return
         t.lastPrefetch = target
-        val page = t.web.url ?: ""
+        val page = t.url ?: ""
         val st = streams(t)
-        Probe.request(
-            act.application, target, page, t.web.settings.userAgentString ?: "",
-            CookieJar.collect(page, target, *st.toTypedArray()), st, t.info.optString("title").ifBlank { t.web.title ?: "" },
-        )
+        t.cookies(listOf(page, target) + st) { ck ->
+            Probe.request(act.application, target, page, t.userAgent(), ck, st, t.info.optString("title").ifBlank { t.title ?: "" })
+        }
     }
 
     private fun grab() {
         val t = tab
         if (t.home) return
         inspect {
-            val page = t.web.url ?: ""
+            val page = t.url ?: ""
             val target = target(t)
             val st = streams(t)
-            val title = t.info.optString("title").ifBlank { t.web.title ?: "" }
-            act.openFormatSheet(target, page, t.web.settings.userAgentString ?: "", CookieJar.collect(page, target, *st.toTypedArray()), title, st)
+            val title = t.info.optString("title").ifBlank { t.title ?: "" }
+            t.cookies(listOf(page, target) + st) { ck -> act.openFormatSheet(target, page, t.userAgent(), ck, title, st) }
         }
+    }
+
+
+    // ---------------- Extensions (moteur Firefox) ----------------
+
+    private val suggested = listOf(
+        "uBlock Origin (bloqueur de pubs)" to "ublock-origin",
+        "Dark Reader (mode sombre des sites)" to "darkreader",
+        "Privacy Badger (anti-pistage)" to "privacy-badger17",
+        "SponsorBlock (saute les sponsors YouTube)" to "sponsorblock",
+        "I don't care about cookies" to "i-dont-care-about-cookies",
+    )
+
+    fun showExtensions() {
+        if (Settings.engine != "firefox") {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(act)
+                .setTitle("Extensions")
+                .setMessage("Les extensions fonctionnent avec le moteur Firefox.\n\nActive-le dans ⋮ → Paramètres → Navigateur → Firefox.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val ctl = Gecko.controller(act)
+        val pad = (act.resources.displayMetrics.density * 20).toInt()
+        val box = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        val sv = ScrollView(act).apply { addView(box) }
+        val dlg = com.google.android.material.dialog.MaterialAlertDialogBuilder(act)
+            .setTitle("Extensions Firefox")
+            .setView(sv)
+            .setPositiveButton("Fermer", null)
+            .create()
+
+        fun label(text: String, top: Int = pad) = TextView(act).apply {
+            this.text = text; setPadding(0, top, 0, 6)
+            setTextColor(ContextCompat.getColor(act, R.color.muted))
+        }
+
+        fun refresh() {
+            box.removeAllViews()
+            box.addView(label("Installées", 0))
+            ctl.list().accept({ list ->
+                App.main.post {
+                    val mine = (list ?: emptyList()).filter { e -> e.id != "opendm@opendm.org" }
+                    if (mine.isEmpty()) box.addView(TextView(act).apply { text = "Aucune extension pour l'instant"; setTextColor(ContextCompat.getColor(act, R.color.text)) })
+                    for (e in mine) {
+                        val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+                        val sw = com.google.android.material.materialswitch.MaterialSwitch(act).apply {
+                            text = e.metaData.name ?: e.id
+                            isChecked = e.metaData.enabled
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                            setOnCheckedChangeListener { _, on ->
+                                val r = if (on) ctl.enable(e, WebExtensionController.EnableSource.USER) else ctl.disable(e, WebExtensionController.EnableSource.USER)
+                                r.accept({ App.main.post { refresh() } }, { App.main.post { refresh() } })
+                            }
+                        }
+                        val del = ImageButton(act).apply {
+                            setImageResource(R.drawable.ic_close)
+                            background = null
+                            contentDescription = "Supprimer"
+                            setOnClickListener {
+                                ctl.uninstall(e).accept({ App.main.post { act.toast("Extension supprimée"); refresh() } }, { App.main.post { refresh() } })
+                            }
+                        }
+                        row.addView(sw); row.addView(del)
+                        box.addView(row)
+                    }
+                    box.addView(label("Ajouter en un geste"))
+                    for ((name, slug) in suggested) {
+                        box.addView(MaterialButton(act, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                            text = name
+                            setOnClickListener {
+                                act.toast("Installation de « $name »…")
+                                Gecko.install(act, slug) { msg -> act.toast(msg); refresh() }
+                            }
+                        })
+                    }
+                    box.addView(label("Autre extension (lien addons.mozilla.org ou nom)"))
+                    val input = EditText(act).apply { hint = "ex. https://addons.mozilla.org/…/addon/…"; setSingleLine(true) }
+                    box.addView(input)
+                    box.addView(MaterialButton(act).apply {
+                        text = "Installer"
+                        setOnClickListener {
+                            Gecko.install(act, input.text.toString()) { msg -> act.toast(msg); refresh() }
+                        }
+                    })
+                    box.addView(MaterialButton(act, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                        text = "Parcourir le catalogue des extensions"
+                        setOnClickListener { dlg.dismiss(); newTab("https://addons.mozilla.org/android/") }
+                    })
+                }
+            }, { t -> App.main.post { act.toast("Liste indisponible : " + (t?.message ?: "")) } })
+        }
+        refresh()
+        dlg.show()
     }
 
     // ---------------- Bulle déplaçable ----------------
@@ -497,15 +544,5 @@ class BrowserController(private val act: MainActivity) {
     private fun showKeyboard(v: View) {
         val imm = act.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.showSoftInput(v, 0)
-    }
-
-    companion object {
-        private const val DETECT_JS = """(function(){
-var r={href:location.href,title:document.title||'',vid:'',srcs:[],playing:false};
-try{var p=document.getElementById('movie_player');if(p&&p.getVideoData){var d=p.getVideoData();if(d&&d.video_id){r.vid=d.video_id;if(d.title)r.title=d.title;}}}catch(e){}
-try{if(!r.vid){var m=location.href.match(/[?&]v=([\w-]{11})|shorts\/([\w-]{11})/);if(m)r.vid=m[1]||m[2];}}catch(e){}
-try{var vs=document.querySelectorAll('video,audio,video source,audio source');for(var i=0;i<vs.length;i++){var e=vs[i];var s=e.currentSrc||e.src;var d=(e.duration>0&&isFinite(e.duration))?e.duration:0;if(s&&s.indexOf('http')===0&&!(d>0&&d<45))r.srcs.push(s);if((e.tagName==='VIDEO'||e.tagName==='AUDIO')&&!e.paused&&e.currentTime>0&&!(d>0&&d<45))r.playing=true;}}catch(e){}
-try{var og=document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]');for(var j=0;j<og.length;j++){if(og[j].content)r.srcs.push(og[j].content);}}catch(e){}
-return JSON.stringify(r);})()"""
     }
 }
