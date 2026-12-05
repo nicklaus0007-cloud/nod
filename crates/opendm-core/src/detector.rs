@@ -3,6 +3,10 @@ use crate::streaming;
 use anyhow::Result;
 use reqwest::header::{ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::Client;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 const STREAMING_DOMAINS: &[&str] = &[
@@ -23,6 +27,78 @@ const STREAMING_DOMAINS: &[&str] = &[
     "bilibili.com",
 ];
 
+/// Durée de conservation d'une analyse yt-dlp (les formats d'une vidéo ne changent pas).
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const PROBE_CACHE_MAX: usize = 200;
+
+type ProbeCache = HashMap<String, (Instant, ProbeResult)>;
+
+fn probe_cache() -> &'static StdMutex<ProbeCache> {
+    static CACHE: OnceLock<StdMutex<ProbeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn probe_lock(key: &str) -> Arc<AsyncMutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    let mut map = LOCKS
+        .get_or_init(|| StdMutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if map.len() > PROBE_CACHE_MAX {
+        map.retain(|_, l| Arc::strong_count(l) > 1);
+    }
+    map.entry(key.to_string()).or_default().clone()
+}
+
+fn probe_cache_get(key: &str) -> Option<ProbeResult> {
+    let mut cache = probe_cache().lock().unwrap();
+    match cache.get(key) {
+        Some((at, probe)) if at.elapsed() < PROBE_CACHE_TTL => Some(probe.clone()),
+        Some(_) => {
+            cache.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn probe_cache_put(key: String, probe: ProbeResult) {
+    let mut cache = probe_cache().lock().unwrap();
+    if cache.len() >= PROBE_CACHE_MAX {
+        cache.retain(|_, (at, _)| at.elapsed() < PROBE_CACHE_TTL);
+        if cache.len() >= PROBE_CACHE_MAX {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    cache.insert(key, (Instant::now(), probe));
+}
+
+/// Clé de cache : l'URL sans fragment ; pour YouTube, seulement l'identifiant
+/// de la vidéo (les paramètres t=, list=, pp=… ne changent pas les formats).
+fn probe_cache_key(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("").to_lowercase();
+    if host.ends_with("youtube.com") {
+        if let Some((_, v)) = url.query_pairs().find(|(k, _)| k == "v") {
+            return format!("youtube:{v}");
+        }
+        if let Some(rest) = url.path().strip_prefix("/shorts/") {
+            return format!("youtube:{}", rest.trim_end_matches('/'));
+        }
+    }
+    if host == "youtu.be" {
+        return format!("youtube:{}", url.path().trim_start_matches('/'));
+    }
+    let mut u = url.clone();
+    u.set_fragment(None);
+    u.to_string()
+}
+
 /// Stage 3: Type de Contenu
 /// Determines whether a URL is a StandardFile (direct HTTP/HTTPS) or StreamingVideo (HLS/DASH/YouTube/etc.)
 pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) -> Result<ProbeResult> {
@@ -36,8 +112,20 @@ pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) ->
         .any(|d| host == *d || host.ends_with(&format!(".{d}")));
 
     if is_manifest || is_streaming_domain {
+        let key = probe_cache_key(&parsed);
+        // Un verrou par URL : une pré-analyse en cours et le clic de l'utilisateur
+        // partagent le même appel à yt-dlp au lieu d'en lancer deux.
+        let url_lock = probe_lock(&key);
+        let _guard = url_lock.lock().await;
+        if let Some(cached) = probe_cache_get(&key) {
+            return Ok(ProbeResult {
+                url: url_str.to_string(),
+                ..cached
+            });
+        }
         if let Ok(mut stream_probe) = streaming::probe_stream(url_str, config).await {
             stream_probe.content_type = ContentType::StreamingVideo;
+            probe_cache_put(key, stream_probe.clone());
             return Ok(stream_probe);
         }
         // Fallback metadata if yt-dlp is not installed or fails
@@ -206,5 +294,26 @@ mod tests {
     fn test_content_disposition_parse() {
         let name = parse_content_disposition_filename("attachment; filename=\"ubuntu-24.04.iso\"");
         assert_eq!(name.as_deref(), Some("ubuntu-24.04.iso"));
+    }
+}
+
+#[cfg(test)]
+mod probe_cache_tests {
+    use super::*;
+
+    #[test]
+    fn youtube_key_ignores_extra_params() {
+        let a = Url::parse("https://www.youtube.com/watch?v=abc123&t=42s&list=PL1").unwrap();
+        let b = Url::parse("https://m.youtube.com/watch?v=abc123").unwrap();
+        let c = Url::parse("https://youtu.be/abc123").unwrap();
+        assert_eq!(probe_cache_key(&a), "youtube:abc123");
+        assert_eq!(probe_cache_key(&b), "youtube:abc123");
+        assert_eq!(probe_cache_key(&c), "youtube:abc123");
+    }
+
+    #[test]
+    fn other_sites_keep_url_without_fragment() {
+        let u = Url::parse("https://vimeo.com/123#t=5").unwrap();
+        assert_eq!(probe_cache_key(&u), "https://vimeo.com/123");
     }
 }

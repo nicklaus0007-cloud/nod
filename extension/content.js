@@ -18,6 +18,44 @@
   let dragOffset = { x: 0, y: 0 };
   let menuOpen = false;
 
+  // Pré-analyse : on interroge OpenDM dès qu'une vidéo est visible,
+  // pour que le menu s'ouvre instantanément au clic.
+  const probeCache = new Map(); // url -> { promise, result }
+  let lastPrefetchUrl = null;
+
+  function requestProbe(url) {
+    let entry = probeCache.get(url);
+    if (entry) return entry;
+    entry = { result: null, promise: null };
+    entry.promise = new Promise((resolve) =>
+      ext.runtime.sendMessage({ type: "PROBE_MEDIA", url }, (resp) => {
+        entry.result = resp || { ok: false };
+        if (!entry.result.ok) {
+          // Échec : on retentera au prochain clic.
+          setTimeout(() => probeCache.delete(url), 0);
+        }
+        resolve(entry.result);
+      })
+    );
+    probeCache.set(url, entry);
+    if (probeCache.size > 30) {
+      probeCache.delete(probeCache.keys().next().value);
+    }
+    return entry;
+  }
+
+  function prefetchCurrentPage() {
+    const url = window.location.href;
+    if (url === lastPrefetchUrl) return;
+    lastPrefetchUrl = url;
+    // YouTube : seulement les pages vidéo (pas l'accueil ni les aperçus au survol).
+    if (/(^|\.)youtube\.com$/.test(location.hostname) &&
+        !/^\/(watch|shorts\/)/.test(location.pathname)) {
+      return;
+    }
+    requestProbe(url);
+  }
+
   function loadSettings() {
     ext.runtime.sendMessage({ type: "GET_OVERLAY_SETTINGS" }, (resp) => {
       if (resp?.ok && resp.settings) {
@@ -246,74 +284,98 @@
     });
   }
 
-  async function populateFormats() {
+  // Menu affiché tout de suite quand l'analyse exacte n'est pas encore là.
+  const QUICK_FORMATS = [
+    { label: "MP4 • meilleure qualité", h: null },
+    { label: "MP4 • qualité 1080p Full HD", h: 1080 },
+    { label: "MP4 • qualité 720p HD", h: 720 },
+    { label: "MP4 • qualité 480p", h: 480 },
+    { label: "MP4 • qualité 360p", h: 360 },
+  ].map(({ label, h }) => ({
+    label,
+    ext: "mp4",
+    format_id: h
+      ? `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]`
+      : "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
+  })).concat([{ label: "MP3 • audio seul", ext: "mp3", format_id: "bestaudio/best" }]);
+
+  function addItem(text, onclick, title) {
+    const btn = document.createElement("button");
+    btn.className = "opendm-item";
+    btn.textContent = text;
+    if (title) btn.title = title;
+    btn.onclick = onclick;
+    menuEl.appendChild(btn);
+  }
+
+  function renderMenu(targetUrl, formats, sniffed) {
     if (!menuEl) return;
-    menuEl.innerHTML = `<div class="opendm-item muted">Analyse des flux...</div>`;
-
-    const targetUrl = window.location.href;
-    const videoSrc =
-      activeVideo?.currentSrc && activeVideo.currentSrc.startsWith("http")
-        ? activeVideo.currentSrc
-        : null;
-
-    const [probeResp, mediaResp] = await Promise.all([
-      new Promise((resolve) =>
-        ext.runtime.sendMessage({ type: "PROBE_MEDIA", url: targetUrl }, resolve)
-      ),
-      new Promise((resolve) =>
-        ext.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, resolve)
-      ),
-    ]);
-
     menuEl.innerHTML = "";
 
-    const sniffed = mediaResp?.media || [];
-    for (const streamUrl of sniffed.slice(0, 6)) {
-      const btn = document.createElement("button");
-      btn.className = "opendm-item";
+    for (const fmt of formats) {
+      addItem(fmt.label, () =>
+        triggerDownload({
+          url: targetUrl,
+          format_id: fmt.format_id,
+          target_container: fmt.ext,
+        })
+      );
+    }
+
+    for (const streamUrl of (sniffed || []).slice(0, 6)) {
       const label = streamUrl.includes(".m3u8")
         ? "Flux HLS (.m3u8)"
         : streamUrl.includes(".mpd")
           ? "Flux DASH (.mpd)"
           : "Flux vidéo (.mp4)";
-      btn.textContent = `▶ ${label} — ${streamUrl.split("/").pop()?.split("?")[0] || "stream"}`;
-      btn.title = streamUrl;
-      btn.onclick = () =>
-        triggerDownload({
-          url: streamUrl,
-          target_container: "mp4",
-        });
-      menuEl.appendChild(btn);
+      addItem(
+        `▶ ${label} — ${streamUrl.split("/").pop()?.split("?")[0] || "stream"}`,
+        () => triggerDownload({ url: streamUrl, target_container: "mp4" }),
+        streamUrl
+      );
     }
 
-    // Quick best quality button for page URL (YouTube, etc.)
-    const bestBtn = document.createElement("button");
-    bestBtn.className = "opendm-item";
-    bestBtn.textContent = "★ Télécharger la page (Meilleure qualité MP4)";
-    bestBtn.onclick = () =>
-      triggerDownload({ url: targetUrl, target_container: "mp4" });
-    menuEl.appendChild(bestBtn);
+    const videoSrc =
+      activeVideo?.currentSrc && activeVideo.currentSrc.startsWith("http")
+        ? activeVideo.currentSrc
+        : null;
+    if (videoSrc && !(sniffed || []).includes(videoSrc)) {
+      addItem("Flux direct <video> (.mp4)", () => triggerDownload({ url: videoSrc }));
+    }
+  }
 
-    const formats = probeResp?.ok ? probeResp.probe?.formats || [] : [];
-    for (const fmt of formats.slice(0, 10)) {
-      const item = document.createElement("button");
-      item.className = "opendm-item";
-      item.textContent = fmt.label;
-      item.onclick = () =>
-        triggerDownload({
-          url: targetUrl,
-          format_id: fmt.format_id,
-          target_container: fmt.ext,
-        });
-      menuEl.appendChild(item);
+  async function populateFormats() {
+    if (!menuEl) return;
+    const targetUrl = window.location.href;
+    const entry = requestProbe(targetUrl);
+
+    let sniffed = [];
+    const mediaPromise = new Promise((resolve) =>
+      ext.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, resolve)
+    ).then((resp) => {
+      sniffed = resp?.media || [];
+    });
+
+    const exactFormats = (r) => (r?.ok ? r.probe?.formats || [] : []);
+
+    if (entry.result) {
+      // Analyse déjà prête : affichage immédiat de la liste exacte.
+      await mediaPromise;
+      const fmts = exactFormats(entry.result);
+      renderMenu(targetUrl, fmts.length ? fmts : QUICK_FORMATS, sniffed);
+      return;
     }
 
-    if (videoSrc && !sniffed.includes(videoSrc)) {
-      const directBtn = document.createElement("button");
-      directBtn.className = "opendm-item";
-      directBtn.textContent = "Flux direct <video> (.mp4)";
-      directBtn.onclick = () => triggerDownload({ url: videoSrc });
-      menuEl.appendChild(directBtn);
+    // Pas encore prête : menu générique immédiat, remplacé dès que l'analyse arrive.
+    renderMenu(targetUrl, QUICK_FORMATS, sniffed);
+    await mediaPromise;
+    if (menuOpen && window.location.href === targetUrl) {
+      renderMenu(targetUrl, QUICK_FORMATS, sniffed);
+    }
+    const result = await entry.promise;
+    const fmts = exactFormats(result);
+    if (fmts.length && menuOpen && window.location.href === targetUrl) {
+      renderMenu(targetUrl, fmts, sniffed);
     }
   }
 
@@ -354,6 +416,7 @@
     }
 
     barEl.style.display = "block";
+    prefetchCurrentPage();
 
     // Remembered custom screen position takes precedence if enabled
     if (settings.overlayRememberPosition && settings.customOverlayPos) {
