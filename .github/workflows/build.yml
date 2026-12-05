@@ -75,3 +75,48 @@ jobs:
           path: |
             src-tauri/target/release/bundle/**/*
             src-tauri/target/release/opendm-app.exe
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;26.3.11579264"
+
+      - name: Set NDK_HOME
+        run: echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+
+      - name: Install Rust & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize & build Android APK
+        run: |
+          npx tauri android init
+          npx tauri android build --apk --debug
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: opendm-android-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+

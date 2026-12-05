@@ -1,7 +1,7 @@
 use crate::models::{OpenDmConfig, ToolStatus};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
+use crate::tools::{self, Tool};
 
 pub fn portable_data_dir() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
@@ -61,27 +61,17 @@ pub async fn initialize_environment(config: &OpenDmConfig) -> Result<ToolStatus>
     tokio::fs::create_dir_all(&config.download_dir).await?;
     tokio::fs::create_dir_all(&config.temp_dir).await?;
 
-    let yt_dlp_bin = config.yt_dlp_path.as_deref().unwrap_or("yt-dlp");
-    let ffmpeg_bin = config.ffmpeg_path.as_deref().unwrap_or("ffmpeg");
-
-    let yt_dlp_version = probe_binary_version(yt_dlp_bin, &["--version"]).await;
-    let ffmpeg_version = probe_binary_version(ffmpeg_bin, &["-version"]).await;
+    let yt_dlp = tools::detect(Tool::YtDlp, config.yt_dlp_path.as_deref()).await;
+    let ffmpeg = tools::detect(Tool::Ffmpeg, config.ffmpeg_path.as_deref()).await;
 
     Ok(ToolStatus {
-        yt_dlp_available: yt_dlp_version.is_some(),
-        yt_dlp_version,
-        ffmpeg_available: ffmpeg_version.is_some(),
-        ffmpeg_version,
+        yt_dlp_available: yt_dlp.is_some(),
+        yt_dlp_version: yt_dlp.as_ref().map(|r| r.version.clone()),
+        yt_dlp_resolved_path: yt_dlp.map(|r| r.path.to_string_lossy().to_string()),
+        ffmpeg_available: ffmpeg.is_some(),
+        ffmpeg_version: ffmpeg.as_ref().map(|r| r.version.clone()),
+        ffmpeg_resolved_path: ffmpeg.map(|r| r.path.to_string_lossy().to_string()),
     })
-}
-
-async fn probe_binary_version(bin: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(bin).args(args).output().await.ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout.lines().next().map(|s| s.trim().to_string())
 }
 
 pub fn config_file_path() -> PathBuf {

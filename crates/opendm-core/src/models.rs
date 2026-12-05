@@ -140,8 +140,12 @@ pub struct OpenDmConfig {
 pub struct ToolStatus {
     pub yt_dlp_available: bool,
     pub yt_dlp_version: Option<String>,
+    #[serde(default)]
+    pub yt_dlp_resolved_path: Option<String>,
     pub ffmpeg_available: bool,
     pub ffmpeg_version: Option<String>,
+    #[serde(default)]
+    pub ffmpeg_resolved_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

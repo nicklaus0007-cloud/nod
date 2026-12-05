@@ -7,6 +7,7 @@ pub mod models;
 pub mod muxer;
 pub mod postprocess;
 pub mod streaming;
+pub mod tools;
 
 use anyhow::{anyhow, Result};
 use chrono::Utc;
@@ -37,9 +38,28 @@ pub struct OpenDmEngine {
 impl OpenDmEngine {
     /// Stage 1: Initialisation OpenDM (config, tools, SQLite history, queue, scheduler)
     pub async fn new() -> Result<Self> {
-        let cfg = config::load_or_create_config().await;
+        Self::new_with_dirs(None, None).await
+    }
+
+    pub async fn new_with_dirs(
+        data_dir: Option<PathBuf>,
+        download_dir_override: Option<PathBuf>,
+    ) -> Result<Self> {
+        let mut cfg = config::load_or_create_config().await;
+        if let Some(ref dl) = download_dir_override {
+            cfg.download_dir = dl.to_string_lossy().to_string();
+        }
+        if let Some(ref d) = data_dir {
+            cfg.temp_dir = d.join("temp").to_string_lossy().to_string();
+        }
         let tools = config::initialize_environment(&cfg).await?;
-        let history = HistoryStore::open_default()?;
+        let history = match data_dir {
+            Some(ref d) => {
+                std::fs::create_dir_all(d)?;
+                HistoryStore::open(&d.join("history.db"))?
+            }
+            None => HistoryStore::open_default()?,
+        };
         let loaded_tasks = history.load_all().unwrap_or_default();
 
         let mut tasks_map = HashMap::new();

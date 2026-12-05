@@ -2,7 +2,6 @@ use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
-use tokio::process::Command;
 
 /// Stage 5: Assemblage et Muxing
 /// Concatenates `.part` files sequentially into `output_path`.
@@ -39,8 +38,9 @@ pub async fn mux_streams(
     audio_path: &Path,
     output_path: &Path,
 ) -> Result<()> {
-    let ffmpeg = ffmpeg_path.unwrap_or("ffmpeg");
-    let status = Command::new(ffmpeg)
+    let ffmpeg_bin = crate::tools::resolve(crate::tools::Tool::Ffmpeg, ffmpeg_path).await;
+    let ffmpeg = ffmpeg_bin.display();
+    let status = crate::tools::command(&ffmpeg_bin)
         .args([
             "-y",
             "-i",

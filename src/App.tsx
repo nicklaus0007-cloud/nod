@@ -18,10 +18,14 @@ import {
   ListPlus,
   ClipboardCheck,
   Clipboard,
+  Smartphone,
+  Lock,
 } from "lucide-react";
 import { api } from "./api";
 import { BandwidthChart } from "./components/BandwidthChart";
 import { BatchDownloadModal } from "./components/BatchDownloadModal";
+import { MobileView } from "./components/MobileView";
+import { PrivateVaultModal } from "./components/PrivateVaultModal";
 import {
   DownloadWorkflowModal,
   type WorkflowStep,
@@ -113,6 +117,28 @@ export function App() {
   } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showBatch, setShowBatch] = useState(false);
+  const [showVault, setShowVault] = useState(false);
+  const [mobileMode, setMobileMode] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      (window.innerWidth <= 768 || /android/i.test(navigator.userAgent))
+  );
+  const [privateIds, setPrivateIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("opendm-private-ids") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const togglePrivate = (id: string) => {
+    setPrivateIds((prev) => {
+      const next = prev.includes(id)
+        ? prev.filter((x) => x !== id)
+        : [...prev, id];
+      localStorage.setItem("opendm-private-ids", JSON.stringify(next));
+      return next;
+    });
+  };
   const [clipboardWatch, setClipboardWatch] = useState<boolean>(
     () => localStorage.getItem("opendm-clipwatch") === "true"
   );
@@ -239,6 +265,25 @@ export function App() {
           </button>
           <button
             className="btn btn-icon"
+            onClick={() => setMobileMode((v) => !v)}
+            title={mobileMode ? "Passer en vue Desktop" : "Prévisualiser vue Mobile Android"}
+            style={
+              mobileMode
+                ? { borderColor: "var(--accent)", color: "var(--accent)" }
+                : undefined
+            }
+          >
+            <Smartphone size={15} />
+          </button>
+          <button
+            className="btn btn-icon"
+            onClick={() => setShowVault(true)}
+            title="Vidéos Privées (Code PIN)"
+          >
+            <Lock size={15} color="var(--warning)" />
+          </button>
+          <button
+            className="btn btn-icon"
             onClick={() => setClipboardWatch((v) => !v)}
             title={
               clipboardWatch
@@ -283,6 +328,39 @@ export function App() {
         </div>
       </header>
 
+      {mobileMode ? (
+        <MobileView
+          tasks={tasks}
+          config={config}
+          privateIds={privateIds}
+          onTogglePrivate={togglePrivate}
+          onOpenVault={() => setShowVault(true)}
+          onOpenSettings={() => setShowSettings(true)}
+          onOpenWorkflowConfirm={(probe, url, formatId, ext) =>
+            setWorkflow({
+              step: "confirm",
+              taskId: null,
+              intercept: {
+                id: crypto.randomUUID(),
+                url,
+                filename: probe.filename,
+                format_id: formatId,
+                target_container: ext,
+                probe,
+                created_at: new Date().toISOString(),
+              },
+            })
+          }
+          onOpenTaskModal={(t) =>
+            setWorkflow({
+              step: t.stage === "completed" ? "complete" : "progress",
+              taskId: t.id,
+            })
+          }
+          onRefresh={refresh}
+        />
+      ) : (
+      <>
       <div className="workspace">
         <aside className="sidebar">
           <div className="sidebar-title">Catégories</div>
@@ -451,6 +529,8 @@ export function App() {
         samples={speedHistory}
         currentBps={speedHistory[speedHistory.length - 1] ?? 0}
       />
+      </>
+      )}
 
       <footer className="statusbar">
         <div>
@@ -459,10 +539,16 @@ export function App() {
             : "Moteur OpenDM hors ligne (démarrez opendm-server ou l'app Tauri)"}
         </div>
         <div className="tool-pills">
-          <span className={tools?.yt_dlp_available ? "tool-ok" : "tool-missing"}>
-            yt-dlp: {tools?.yt_dlp_available ? "OK" : "non détecté"}
+          <span
+            className={tools?.yt_dlp_available ? "tool-ok" : "tool-missing"}
+            title={tools?.yt_dlp_resolved_path ?? "Installez yt-dlp (winget install yt-dlp.yt-dlp) ou indiquez son chemin dans les paramètres"}
+          >
+            yt-dlp: {tools?.yt_dlp_available ? `OK${tools?.yt_dlp_version ? ` (${tools.yt_dlp_version})` : ""}` : "non détecté"}
           </span>
-          <span className={tools?.ffmpeg_available ? "tool-ok" : "tool-missing"}>
+          <span
+            className={tools?.ffmpeg_available ? "tool-ok" : "tool-missing"}
+            title={tools?.ffmpeg_resolved_path ?? "Installez FFmpeg (winget install Gyan.FFmpeg) ou indiquez son chemin dans les paramètres"}
+          >
             FFmpeg: {tools?.ffmpeg_available ? "OK" : "non détecté"}
           </span>
         </div>
@@ -486,6 +572,15 @@ export function App() {
           defaultSegments={config?.default_segments ?? 8}
           onClose={() => setShowBatch(false)}
           onBatchStarted={refresh}
+        />
+      )}
+
+      {showVault && (
+        <PrivateVaultModal
+          privateIds={privateIds}
+          tasks={tasks}
+          onTogglePrivate={togglePrivate}
+          onClose={() => setShowVault(false)}
         />
       )}
 

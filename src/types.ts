@@ -117,8 +117,10 @@ export interface OpenDmConfig {
 export interface ToolStatus {
   yt_dlp_available: boolean;
   yt_dlp_version?: string | null;
+  yt_dlp_resolved_path?: string | null;
   ffmpeg_available: boolean;
   ffmpeg_version?: string | null;
+  ffmpeg_resolved_path?: string | null;
 }
 
 export interface PendingIntercept {

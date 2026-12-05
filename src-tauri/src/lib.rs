@@ -2,9 +2,13 @@ use opendm_core::models::{
     DownloadTask, OpenDmConfig, ProbeResult, StartDownloadRequest, ToolStatus,
 };
 use opendm_core::{bridge, OpenDmEngine};
+#[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem};
+#[cfg(desktop)]
 use tauri::tray::TrayIconBuilder;
-use tauri::{Manager, State, WindowEvent};
+#[cfg(desktop)]
+use tauri::WindowEvent;
+use tauri::{Manager, State};
 use uuid::Uuid;
 
 struct AppState {
@@ -91,56 +95,71 @@ async fn take_pending_intercept(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime failed");
-    let engine = runtime
-        .block_on(OpenDmEngine::new())
-        .expect("OpenDM initialization failed");
 
-    let bridge_engine = engine.clone();
-    runtime.spawn(async move {
-        let port = bridge_engine.get_config().await.bridge_port;
-        let _ = bridge::start_bridge_server(bridge_engine, port).await;
-    });
+    let mut builder = tauri::Builder::default();
 
-    tauri::Builder::default()
-        .manage(AppState { engine })
-        .setup(|app| {
-            let show_i = MenuItem::with_id(app, "show", "Ouvrir OpenDM", true, None::<&str>)?;
-            let hide_i = MenuItem::with_id(app, "hide", "Masquer", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
-
-            let mut tray = TrayIconBuilder::new()
-                .menu(&menu)
-                .tooltip("OpenDM — Gestionnaire de téléchargements")
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
-                    }
-                    "hide" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.hide();
-                        }
-                    }
-                    "quit" => {
-                        app.exit(0);
-                    }
-                    _ => {}
-                });
-
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
-            }
-            let _ = tray.build(app)?;
-            Ok(())
-        })
-        .on_window_event(|window, event| {
+    #[cfg(desktop)]
+    {
+        builder = builder.on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let _ = window.hide();
                 api.prevent_close();
             }
+        });
+    }
+
+    builder
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir().ok();
+            let dl_dir = app.path().download_dir().ok().map(|p| p.join("OpenDM"));
+
+            let engine = runtime
+                .block_on(OpenDmEngine::new_with_dirs(data_dir, dl_dir))
+                .expect("OpenDM initialization failed");
+
+            let bridge_engine = engine.clone();
+            runtime.spawn(async move {
+                let port = bridge_engine.get_config().await.bridge_port;
+                let _ = bridge::start_bridge_server(bridge_engine, port).await;
+            });
+
+            app.manage(AppState { engine });
+
+            #[cfg(desktop)]
+            {
+                let show_i = MenuItem::with_id(app, "show", "Ouvrir OpenDM", true, None::<&str>)?;
+                let hide_i = MenuItem::with_id(app, "hide", "Masquer", true, None::<&str>)?;
+                let quit_i = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
+
+                let mut tray = TrayIconBuilder::new()
+                    .menu(&menu)
+                    .tooltip("OpenDM — Gestionnaire de téléchargements")
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                        "hide" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.hide();
+                            }
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    });
+
+                if let Some(icon) = app.default_window_icon() {
+                    tray = tray.icon(icon.clone());
+                }
+                let _ = tray.build(app)?;
+            }
+
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_tool_status,

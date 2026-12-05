@@ -5,25 +5,52 @@ use serde_json::Value;
 use std::path::Path;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::watch;
 
-/// Probes available formats for a streaming URL (YouTube, HLS, DASH, etc.) using yt-dlp.
+/// Probes available formats for a streaming URL (YouTube, HLS, DASH, etc.).
+/// On Desktop: uses `yt-dlp -J`.
+/// On Android: delegates to the embedded Kotlin `youtubedl-android` + `ffmpeg` bridge on 127.0.0.1:45679.
 pub async fn probe_stream(url: &str, config: &OpenDmConfig) -> Result<ProbeResult> {
-    let yt_dlp = config.yt_dlp_path.as_deref().unwrap_or("yt-dlp");
-
-    let output = Command::new(yt_dlp)
-        .args(["-J", "--no-playlist", "--no-warnings", url])
-        .output()
-        .await
-        .map_err(|e| anyhow!("Impossible de lancer yt-dlp ({yt_dlp}): {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(anyhow!("yt-dlp probe error: {}", stderr.trim()));
+    #[cfg(target_os = "android")]
+    {
+        let _ = config;
+        let client = reqwest::Client::new();
+        let resp = client
+            .post("http://127.0.0.1:45679/probe")
+            .json(&serde_json::json!({ "url": url }))
+            .send()
+            .await
+            .map_err(|e| anyhow!("Pont Android youtubedl-android indisponible: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("Android probe HTTP {}", resp.status()));
+        }
+        let info: Value = resp.json().await?;
+        return parse_yt_dlp_json(url, &info);
     }
 
-    let info: Value = serde_json::from_slice(&output.stdout)?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let yt_dlp_path =
+            crate::tools::resolve(crate::tools::Tool::YtDlp, config.yt_dlp_path.as_deref()).await;
+        let yt_dlp = yt_dlp_path.display();
+
+        let output = crate::tools::command(&yt_dlp_path)
+            .args(["-J", "--no-playlist", "--no-warnings", url])
+            .output()
+            .await
+            .map_err(|e| anyhow!("Impossible de lancer yt-dlp ({yt_dlp}): {e}"))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(anyhow!("yt-dlp probe error: {}", stderr.trim()));
+        }
+
+        let info: Value = serde_json::from_slice(&output.stdout)?;
+        parse_yt_dlp_json(url, &info)
+    }
+}
+
+fn parse_yt_dlp_json(url: &str, info: &Value) -> Result<ProbeResult> {
     let title = info
         .get("title")
         .and_then(|v| v.as_str())
@@ -197,10 +224,42 @@ pub async fn download_stream<F>(
 where
     F: FnMut(u64, Option<u64>, u64) + Send,
 {
-    let yt_dlp = config.yt_dlp_path.as_deref().unwrap_or("yt-dlp");
+    #[cfg(target_os = "android")]
+    {
+        let _ = (config, &mut cancel_rx);
+        let client = reqwest::Client::new();
+        let resp = client
+            .post("http://127.0.0.1:45679/download")
+            .json(&serde_json::json!({
+                "url": url,
+                "output_path": output_path.to_string_lossy(),
+                "format_id": format_id,
+                "target_container": target_container,
+                "referrer": referrer,
+                "user_agent": user_agent,
+                "cookies": cookies,
+                "download_subtitles": download_subtitles,
+            }))
+            .send()
+            .await
+            .map_err(|e| anyhow!("Pont Android youtubedl-android indisponible: {e}"))?;
+
+        if !resp.status().is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("Android stream download error: {txt}"));
+        }
+        on_progress(1, Some(1), 0);
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let yt_dlp_path =
+            crate::tools::resolve(crate::tools::Tool::YtDlp, config.yt_dlp_path.as_deref()).await;
+        let yt_dlp = yt_dlp_path.display();
     let fmt = format_id.unwrap_or("bestvideo+bestaudio/best");
 
-    let mut cmd = Command::new(yt_dlp);
+    let mut cmd = crate::tools::command(&yt_dlp_path);
     cmd.args([
         "--newline",
         "--no-playlist",
@@ -223,8 +282,10 @@ where
         cmd.args(["--write-subs", "--sub-langs", "all", "--embed-subs"]);
     }
 
-    if let Some(ffmpeg) = &config.ffmpeg_path {
-        cmd.args(["--ffmpeg-location", ffmpeg]);
+    let ffmpeg =
+        crate::tools::resolve(crate::tools::Tool::Ffmpeg, config.ffmpeg_path.as_deref()).await;
+    if ffmpeg.is_file() {
+        cmd.arg("--ffmpeg-location").arg(&ffmpeg);
     }
 
     if let Some(container) = target_container {
@@ -280,6 +341,7 @@ where
     }
 
     Ok(())
+    }
 }
 
 fn parse_yt_dlp_progress(line: &str) -> Option<(u64, Option<u64>, u64)> {
