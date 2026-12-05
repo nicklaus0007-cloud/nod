@@ -44,7 +44,9 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import com.google.android.material.floatingactionbutton.FloatingActionButton
+import android.view.MotionEvent
+import java.io.File
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -72,7 +74,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var addressInput: EditText
     private lateinit var webProgress: ProgressBar
-    private lateinit var fabGrab: ExtendedFloatingActionButton
+    private lateinit var fabGrab: FloatingActionButton
     private lateinit var recycler: RecyclerView
     private lateinit var emptyText: TextView
     private lateinit var adapter: DownloadAdapter
@@ -83,6 +85,7 @@ class MainActivity : AppCompatActivity() {
     /** dernier résultat de l'analyse JS de la page */
     private var pageInfo: JSONObject = JSONObject()
     private var captured = false
+    private var wasCaptured = false
     private val poller = object : Runnable {
         override fun run() {
             if (pageBrowser.visibility == View.VISIBLE) inspectPage(null)
@@ -253,7 +256,7 @@ class MainActivity : AppCompatActivity() {
             val url = Regex("https?://\\S+").find(text)?.value ?: return
             selectTab("download")
             urlInput.setText(url)
-            chooseFormatThen(url, "", "", "", "")
+            chooseFormatThen(url, "", "", "", "", emptyList())
         }
     }
 
@@ -384,7 +387,7 @@ class MainActivity : AppCompatActivity() {
                 if (AdBlock.isAd(u)) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
-                if (AdBlock.isMedia(u) || (u.contains("googlevideo.com/videoplayback") && sniffed.isEmpty())) {
+                if (!AdBlock.isAdMedia(u) && (AdBlock.isMedia(u) || (u.contains("googlevideo.com/videoplayback") && sniffed.isEmpty()))) {
                     runOnUiThread { addSniffed(u) }
                 }
                 return null
@@ -438,6 +441,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btnBack).setOnClickListener { if (webView.canGoBack()) webView.goBack() }
         findViewById<ImageButton>(R.id.btnReload).setOnClickListener { webView.reload() }
         fabGrab.setOnClickListener { grabFromBrowser() }
+        setupDraggableFab()
         updateFab()
     }
 
@@ -505,66 +509,114 @@ class MainActivity : AppCompatActivity() {
             pageInfo.optBoolean("playing") || isKnownVideoPage(href)
         val color = if (captured) Color.parseColor("#EF4444") else Color.parseColor("#475569")
         fabGrab.backgroundTintList = ColorStateList.valueOf(color)
-        fabGrab.text = if (captured) "Vidéo détectée" else "Télécharger"
+        fabGrab.contentDescription = if (captured) "Vidéo détectée : télécharger" else "Télécharger"
+        if (captured && !wasCaptured) {
+            fabGrab.animate().scaleX(1.25f).scaleY(1.25f).setDuration(180).withEndAction {
+                fabGrab.animate().scaleX(1f).scaleY(1f).setDuration(180).start()
+            }.start()
+        }
+        wasCaptured = captured
     }
+
+    /** Bouton flottant déplaçable : glisser pour le placer, toucher pour télécharger. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupDraggableFab() {
+        val prefs = getSharedPreferences("ui", 0)
+        var offX = 0f; var offY = 0f; var downX = 0f; var downY = 0f; var moved = false
+        val slop = resources.displayMetrics.density * 10
+        fabGrab.setOnTouchListener { v, e ->
+            val parent = v.parent as View
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    offX = v.x - e.rawX; offY = v.y - e.rawY
+                    downX = e.rawX; downY = e.rawY; moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!moved && (Math.abs(e.rawX - downX) > slop || Math.abs(e.rawY - downY) > slop)) moved = true
+                    if (moved) {
+                        v.x = (e.rawX + offX).coerceIn(0f, (parent.width - v.width).toFloat())
+                        v.y = (e.rawY + offY).coerceIn(0f, (parent.height - v.height).toFloat())
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) v.performClick() else {
+                        val fx = v.x / (parent.width - v.width).coerceAtLeast(1)
+                        val fy = v.y / (parent.height - v.height).coerceAtLeast(1)
+                        prefs.edit().putFloat("fab_x", fx).putFloat("fab_y", fy).apply()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
+        // remet le bouton là où tu l'avais laissé
+        fabGrab.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                val parent = v.parent as View
+                if (parent.width == 0) return
+                v.removeOnLayoutChangeListener(this)
+                val fx = prefs.getFloat("fab_x", -1f)
+                val fy = prefs.getFloat("fab_y", -1f)
+                if (fx >= 0f && fy >= 0f) {
+                    v.x = fx * (parent.width - v.width)
+                    v.y = fy * (parent.height - v.height)
+                }
+            }
+        })
+    }
+
+    /** Vidéos réellement captées (sans les pubs), les flux complets d'abord. */
+    private fun capturedStreams(): List<String> =
+        (pageSrcs() + sniffed.toList()).distinct()
+            .filter { u -> !u.contains("googlevideo.com") && !AdBlock.isAdMedia(u) }
+            .sortedBy { u -> if (u.contains(".m3u8") || u.contains(".mpd")) 0 else 1 }
 
     private fun grabFromBrowser() {
         val page = webView.url
         if (page.isNullOrBlank() || page.startsWith("about:")) { toast("Ouvre d'abord une page"); return }
         inspectPage {
             val ua = webView.settings.userAgentString ?: ""
-            val labels = mutableListOf<String>()
-            val urls = mutableListOf<String>()
             val title = pageInfo.optString("title").ifBlank { webView.title ?: "" }
-            labels.add("Vidéo de la page" + if (title.isNotBlank()) " · " + title.take(40) else "")
-            urls.add(pageTarget())
-            val extra = (pageSrcs() + sniffed.toList()).distinct()
-                .filter { u -> !u.contains("googlevideo.com") } // morceaux YouTube : inutiles seuls
-                .sortedBy { u -> if (u.contains(".m3u8") || u.contains(".mpd")) 0 else 1 }
-            for (u in extra) {
-                val tail = Uri.parse(u).lastPathSegment ?: u
-                val kind = when {
-                    u.contains(".m3u8", true) -> "Flux HLS"
-                    u.contains(".mpd", true) -> "Flux DASH"
-                    Regex("\\.(mp3|m4a|aac|ogg|opus|flac|wav)", RegexOption.IGNORE_CASE).containsMatchIn(u) -> "Audio"
-                    else -> "Fichier vidéo"
-                }
-                labels.add("$kind · " + tail.take(45))
-                urls.add(u)
-            }
-            val go: (Int) -> Unit = { which ->
-                val target = urls[which]
-                val cookies = CookieManager.getInstance().getCookie(target) ?: CookieManager.getInstance().getCookie(page) ?: ""
-                chooseFormatThen(target, page, ua, cookies, title)
-            }
-            if (urls.size == 1) go(0) else {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Que télécharger ?")
-                    .setItems(labels.toTypedArray()) { _, which -> go(which) }
-                    .setNegativeButton("Fermer", null)
-                    .show()
-            }
+            val target = pageTarget()
+            val streams = capturedStreams()
+            val cookies = CookieJar.collect(page, target, *streams.toTypedArray())
+            chooseFormatThen(target, page, ua, cookies, title, streams)
         }
     }
 
-    /** Interroge le moteur pour lister les formats réels, puis lance le téléchargement choisi. */
-    private fun chooseFormatThen(target: String, referer: String, ua: String, cookies: String, pageTitle: String) {
+    private fun waitingDialog(title: String, onCancel: () -> Unit): androidx.appcompat.app.AlertDialog {
         val bar = ProgressBar(this).apply { isIndeterminate = true; setPadding(40, 40, 40, 40) }
-        var cancelled = false
-        val waiting = MaterialAlertDialogBuilder(this)
-            .setTitle("Recherche des formats…")
+        return MaterialAlertDialogBuilder(this)
+            .setTitle(title)
             .setView(bar)
-            .setNegativeButton("Annuler") { _, _ -> cancelled = true }
+            .setNegativeButton("Annuler") { _, _ -> onCancel() }
             .show()
+    }
+
+    /**
+     * Interroge le moteur pour lister les formats réels, puis lance le téléchargement choisi.
+     * Si le site bloque l'analyse, propose les vidéos captées pendant la lecture.
+     */
+    private fun chooseFormatThen(
+        target: String, referer: String, ua: String, cookies: String, pageTitle: String,
+        streams: List<String>,
+    ) {
+        var cancelled = false
+        val waiting = waitingDialog("Recherche des formats…") { cancelled = true }
         thread {
             try {
                 Engine.ensureInit(application)
                 val req = YoutubeDLRequest(target)
                 req.addOption("--no-playlist")
                 req.addOption("--no-warnings")
-                if (referer.isNotBlank()) req.addOption("--referer", referer)
+                if (referer.isNotBlank() && referer != target) req.addOption("--referer", referer)
                 if (ua.isNotBlank()) req.addOption("--user-agent", ua)
-                if (cookies.isNotBlank()) req.addOption("--add-header", "Cookie:$cookies")
+                CookieJar.writeFile(File(cacheDir, "cookies/probe.txt"), cookies, target)?.let { f ->
+                    req.addOption("--cookies", f.absolutePath)
+                }
                 val info = YoutubeDL.getInstance().getInfo(req)
                 val formats = info.formats ?: arrayListOf()
                 val audioSize = formats.filter { f -> f.vcodec == "none" && f.acodec != null && f.acodec != "none" }
@@ -588,6 +640,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 labels.add("Audio seul · MP3" + if (audioSize > 0) " · ~" + fmtSize(audioSize) else "")
                 modes.add("audio")
+                val others = streams.filter { u -> u != target }
+                if (others.isNotEmpty()) {
+                    labels.add("Autres vidéos captées sur la page (${others.size})…")
+                    modes.add("__streams")
+                }
                 val title = info.title ?: pageTitle
                 runOnUiThread {
                     waiting.dismiss()
@@ -595,27 +652,83 @@ class MainActivity : AppCompatActivity() {
                     MaterialAlertDialogBuilder(this)
                         .setTitle(title.take(80))
                         .setItems(labels.toTypedArray()) { _, which ->
-                            enqueue(target, modes[which], false, referer, ua, cookies, title)
+                            if (modes[which] == "__streams") showStreams(others, referer, ua, cookies, title, null)
+                            else enqueue(target, modes[which], false, referer, ua, cookies, title)
                         }
                         .setNegativeButton("Annuler", null)
                         .show()
                 }
             } catch (e: Throwable) {
+                val others = streams.filter { u -> u != target }
                 runOnUiThread {
                     waiting.dismiss()
                     if (cancelled || isFinishing) return@runOnUiThread
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle("Formats introuvables")
-                        .setMessage(DownloadService.friendlyError(e.message ?: "Erreur inconnue"))
-                        .setPositiveButton("Essayer quand même") { _, _ ->
-                            enqueue(target, "best", false, referer, ua, cookies, pageTitle)
-                        }
-                        .setNegativeButton("Fermer", null)
-                        .show()
+                    if (others.isNotEmpty()) {
+                        // le site bloque l'analyse : on passe directement par les vidéos captées
+                        showStreams(others, referer, ua, cookies, pageTitle, "Le site bloque l'analyse : choisis la vidéo captée")
+                    } else {
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle("Formats introuvables")
+                            .setMessage(
+                                DownloadService.friendlyError(e.message ?: "Erreur inconnue") +
+                                    "\n\nAstuce : lance la lecture de la vidéo (après la pub), attends quelques secondes, puis touche à nouveau le bouton."
+                            )
+                            .setPositiveButton("Essayer quand même") { _, _ ->
+                                enqueue(target, "best", false, referer, ua, cookies, pageTitle)
+                            }
+                            .setNegativeButton("Fermer", null)
+                            .show()
+                    }
                 }
             }
         }
     }
+
+    /** Liste des vidéos captées, avec leur taille réelle (les petites sont sûrement des pubs). */
+    private fun showStreams(streams: List<String>, referer: String, ua: String, cookies: String, title: String, header: String?) {
+        var cancelled = false
+        val waiting = waitingDialog("Vérification des vidéos captées…") { cancelled = true }
+        thread {
+            val sizes = streams.take(12).map { u -> if (u.contains(".m3u8") || u.contains(".mpd")) -1L else headSize(u, referer, ua) }
+            val items = streams.take(12).zip(sizes).sortedWith(compareBy({ p -> if (p.second == -1L) 0 else 1 }, { p -> -p.second }))
+            val labels = items.map { (u, sz) ->
+                val tail = (Uri.parse(u).lastPathSegment ?: u).take(30)
+                when {
+                    sz == -1L && u.contains(".mpd") -> "Flux vidéo DASH · plusieurs qualités"
+                    sz == -1L -> "Flux vidéo HLS · plusieurs qualités"
+                    sz in 1 until 5_000_000L -> "Petite vidéo · " + fmtSize(sz) + " (sûrement une pub)"
+                    sz > 0 -> "Vidéo · " + fmtSize(sz) + " · " + tail
+                    else -> "Vidéo · taille inconnue · " + tail
+                }
+            }
+            runOnUiThread {
+                waiting.dismiss()
+                if (cancelled || isFinishing) return@runOnUiThread
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(header ?: "Vidéos captées")
+                    .setItems(labels.toTypedArray()) { _, which ->
+                        val u = items[which].first
+                        val c = cookies + "\n" + CookieJar.collect(u)
+                        chooseFormatThen(u, referer, ua, c.trim(), title, emptyList())
+                    }
+                    .setNegativeButton("Fermer", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun headSize(u: String, referer: String, ua: String): Long = try {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.requestMethod = "HEAD"
+        c.connectTimeout = 6000; c.readTimeout = 6000
+        if (ua.isNotBlank()) c.setRequestProperty("User-Agent", ua)
+        if (referer.isNotBlank()) c.setRequestProperty("Referer", referer)
+        CookieManager.getInstance().getCookie(u)?.let { ck -> c.setRequestProperty("Cookie", ck) }
+        c.connect()
+        val len = c.contentLengthLong
+        c.disconnect()
+        if (len > 0) len else 0L
+    } catch (_: Exception) { 0L }
 
     private fun fmtSize(b: Long): String = when {
         b >= 1_073_741_824L -> String.format("%.1f Go", b / 1_073_741_824.0)
@@ -722,7 +835,7 @@ class MainActivity : AppCompatActivity() {
 var r={href:location.href,title:document.title||'',vid:'',srcs:[],playing:false};
 try{var p=document.getElementById('movie_player');if(p&&p.getVideoData){var d=p.getVideoData();if(d&&d.video_id){r.vid=d.video_id;if(d.title)r.title=d.title;}}}catch(e){}
 try{if(!r.vid){var m=location.href.match(/[?&]v=([\w-]{11})|shorts\/([\w-]{11})/);if(m)r.vid=m[1]||m[2];}}catch(e){}
-try{var vs=document.querySelectorAll('video,audio,video source,audio source');for(var i=0;i<vs.length;i++){var e=vs[i];var s=e.currentSrc||e.src;if(s&&s.indexOf('http')===0)r.srcs.push(s);if((e.tagName==='VIDEO'||e.tagName==='AUDIO')&&!e.paused&&e.currentTime>0)r.playing=true;}}catch(e){}
+try{var vs=document.querySelectorAll('video,audio,video source,audio source');for(var i=0;i<vs.length;i++){var e=vs[i];var s=e.currentSrc||e.src;var d=(e.duration>0&&isFinite(e.duration))?e.duration:0;if(s&&s.indexOf('http')===0&&!(d>0&&d<45))r.srcs.push(s);if((e.tagName==='VIDEO'||e.tagName==='AUDIO')&&!e.paused&&e.currentTime>0)r.playing=true;}}catch(e){}
 try{var og=document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]');for(var j=0;j<og.length;j++){if(og[j].content)r.srcs.push(og[j].content);}}catch(e){}
 return JSON.stringify(r);})()"""
     }

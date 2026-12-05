@@ -19,6 +19,8 @@ object AdBlock {
         "richpush.co", "evadav.com", "galaksion.com", "admaven.com", "trafficstars.com",
         "tsyndicate.net", "twinrdsrv.com", "adspyglass.com", "ero-advertising.com", "plugrush.com",
         "juicyads.me", "adxpansion.com", "popmyads.com", "clickaine.com", "adtng.com",
+        "tjnk.com", "ht-cdn.trafficjunky.net", "ads.trafficjunky.net", "vast.yomedia.vn",
+        "imasdk.googleapis.com", "pubads.g.doubleclick.net", "ad.doubleclick.net",
     )
 
     fun isAd(url: String): Boolean {
@@ -31,6 +33,15 @@ object AdBlock {
             h = h.substring(dot + 1)
         }
     }
+
+    private val adMediaRe = Regex(
+        "(/ads?/|[/_.-]ads?[/_.-]|advert|preroll|pre-roll|midroll|vast|vpaid|creative|banner|sponsor|" +
+            "trafficjunky|adtng|tjnk|adserv|adsrv|/promo|commercial)",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Vidéo publicitaire (pré-roll, bannière vidéo…) : à ignorer. */
+    fun isAdMedia(url: String): Boolean = isAd(url) || adMediaRe.containsMatchIn(url.substringBefore('?'))
 
     private val mediaExt = Regex(
         "\\.(mp4|m4v|webm|mkv|mov|m3u8|mpd|mp3|m4a|aac|ogg|opus|flac|wav|3gp|ts)(\\?|$|#)",

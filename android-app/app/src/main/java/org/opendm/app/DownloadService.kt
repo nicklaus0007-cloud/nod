@@ -110,7 +110,8 @@ class DownloadService : Service() {
             tmp.deleteRecursively(); tmp.mkdirs()
             Engine.ensureInit(application)
 
-            val req = buildRequest(item, tmp)
+            val cookieFile = CookieJar.writeFile(File(cacheDir, "cookies/$id.txt"), item.cookies, item.url)
+            val req = buildRequest(item, tmp, cookieFile)
             var lastUi = 0L
             YoutubeDL.getInstance().execute(req, id, false) { progress, eta, line ->
                 val stageChanged = parseLine(id, line)
@@ -162,6 +163,7 @@ class DownloadService : Service() {
             }
         } finally {
             tmp.deleteRecursively()
+            File(cacheDir, "cookies/$id.txt").delete()
             stopIfIdle()
         }
     }
@@ -214,7 +216,7 @@ class DownloadService : Service() {
             ContextCompat.startForegroundService(context, i)
         }
 
-        fun buildRequest(item: DlItem, outDir: File): YoutubeDLRequest {
+        fun buildRequest(item: DlItem, outDir: File, cookieFile: File?): YoutubeDLRequest {
             val r = YoutubeDLRequest(item.url)
             r.addOption("-o", outDir.absolutePath + "/%(title).80B [%(id).20B].%(ext)s")
             r.addOption("--windows-filenames")
@@ -227,7 +229,7 @@ class DownloadService : Service() {
             if (item.playlist) r.addOption("--yes-playlist") else r.addOption("--no-playlist")
             if (item.referer.isNotBlank()) r.addOption("--referer", item.referer)
             if (item.userAgent.isNotBlank()) r.addOption("--user-agent", item.userAgent)
-            if (item.cookies.isNotBlank()) r.addOption("--add-header", "Cookie:" + item.cookies)
+            if (cookieFile != null) r.addOption("--cookies", cookieFile.absolutePath)
 
             when (item.mode) {
                 "audio" -> {

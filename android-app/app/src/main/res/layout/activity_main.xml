@@ -252,18 +252,19 @@
                     android:layout_weight="1" />
             </LinearLayout>
 
-            <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+            <com.google.android.material.floatingactionbutton.FloatingActionButton
                 android:id="@+id/fabGrab"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|end"
                 android:layout_marginEnd="16dp"
-                android:layout_marginBottom="20dp"
-                android:text="Télécharger"
-                android:textColor="#FFFFFF"
-                app:iconTint="#FFFFFF"
+                android:layout_marginBottom="24dp"
+                android:contentDescription="Télécharger la vidéo"
+                android:src="@android:drawable/stat_sys_download"
                 app:backgroundTint="#475569"
-                app:icon="@android:drawable/stat_sys_download" />
+                app:fabCustomSize="64dp"
+                app:maxImageSize="34dp"
+                app:tint="#FFFFFF" />
         </FrameLayout>
 
         <!-- PAGE MES FICHIERS -->
