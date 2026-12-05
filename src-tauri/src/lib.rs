@@ -94,7 +94,10 @@ async fn take_pending_intercept(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime failed");
+    // Runtime vivant pendant toute la durée de l'appli (pont HTTP, tâches de fond).
+    let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+        tokio::runtime::Runtime::new().expect("Tokio runtime failed"),
+    ));
 
     let mut builder = tauri::Builder::default();
 
@@ -109,13 +112,25 @@ pub fn run() {
     }
 
     builder
-        .setup(|app| {
-            let data_dir = app.path().app_data_dir().ok();
-            let dl_dir = app.path().download_dir().ok().map(|p| p.join("OpenDM"));
+        .setup(move |app| {
+            // Desktop : config, dossier de téléchargement et historique habituels.
+            #[cfg(desktop)]
+            let engine = {
+                let _ = &app;
+                runtime
+                    .block_on(OpenDmEngine::new())
+                    .expect("OpenDM initialization failed")
+            };
 
-            let engine = runtime
-                .block_on(OpenDmEngine::new_with_dirs(data_dir, dl_dir))
-                .expect("OpenDM initialization failed");
+            // Mobile : dossiers fournis par le système.
+            #[cfg(mobile)]
+            let engine = {
+                let data_dir = app.path().app_data_dir().ok();
+                let dl_dir = app.path().download_dir().ok().map(|p| p.join("OpenDM"));
+                runtime
+                    .block_on(OpenDmEngine::new_with_dirs(data_dir, dl_dir))
+                    .expect("OpenDM initialization failed")
+            };
 
             let bridge_engine = engine.clone();
             runtime.spawn(async move {
