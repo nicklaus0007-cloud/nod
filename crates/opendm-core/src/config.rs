@@ -51,6 +51,7 @@ impl Default for OpenDmConfig {
             .collect(),
             yt_dlp_path: None,
             ffmpeg_path: None,
+            category_dirs: Default::default(),
         }
     }
 }

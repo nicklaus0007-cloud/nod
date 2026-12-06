@@ -87,4 +87,42 @@ export const api = {
     if (isTauri()) return invoke("take_pending_intercept");
     return httpJson("/intercept/pending");
   },
+
+  // ---- Fenêtre « Info sur le fichier » (application de bureau uniquement) ----
+  async getIntercept(id: string): Promise<import("./types").PendingIntercept | null> {
+    return invoke("get_intercept", { id });
+  },
+  async forgetIntercept(id: string): Promise<void> {
+    return invoke("forget_intercept", { id });
+  },
+  async pickFolder(start?: string): Promise<string | null> {
+    return invoke("pick_folder", { start: start ?? null });
+  },
+  async openPath(path: string): Promise<void> {
+    return invoke("open_path", { path });
+  },
+  async revealPath(path: string): Promise<void> {
+    return invoke("reveal_path", { path });
+  },
+  async resizeSelf(width: number, height: number): Promise<void> {
+    return invoke("resize_self", { width, height });
+  },
+  async closeSelf(): Promise<void> {
+    return invoke("close_self");
+  },
+  async showMain(): Promise<void> {
+    return invoke("show_main");
+  },
 };
+
+export function isDesktopApp(): boolean {
+  return isTauri();
+}
+
+/** Libellé de la fenêtre Tauri courante (« main », « fileinfo-<id> »…), sans appel IPC. */
+export function currentWindowLabel(): string | null {
+  const w = window as unknown as {
+    __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } };
+  };
+  return w.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? null;
+}

@@ -17,6 +17,9 @@
   let isDragging = false;
   let dragOffset = { x: 0, y: 0 };
   let menuOpen = false;
+  // Après un choix, la barre s'efface (la fenêtre « Info sur le fichier » d'OpenDM prend le relais)
+  // jusqu'à ce que l'on change de vidéo.
+  let dismissedUrl = null;
 
   // Pré-analyse : on interroge OpenDM dès qu'une vidéo est visible,
   // pour que le menu s'ouvre instantanément au clic.
@@ -382,6 +385,8 @@
   function triggerDownload(payload) {
     menuOpen = false;
     if (menuEl) menuEl.classList.remove("open");
+    dismissedUrl = window.location.href;
+    if (barEl) barEl.style.display = "none";
     ext.runtime.sendMessage({
       type: "SEND_TO_OPENDM",
       referrer: document.referrer || window.location.href,
@@ -410,7 +415,8 @@
   function positionBar() {
     if (!barEl || isDragging) return;
     activeVideo = findBestVideo();
-    if (!activeVideo) {
+    if (dismissedUrl && dismissedUrl !== window.location.href) dismissedUrl = null;
+    if (!activeVideo || dismissedUrl) {
       barEl.style.display = "none";
       return;
     }

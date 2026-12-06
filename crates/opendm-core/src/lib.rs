@@ -196,8 +196,11 @@ impl OpenDmEngine {
             .map(|dt| dt > Utc::now())
             .unwrap_or(false);
 
+        let start_paused = req.start_paused && !is_scheduled;
         let initial_stage = if is_scheduled {
             DownloadStage::Scheduled
+        } else if start_paused {
+            DownloadStage::Paused
         } else {
             DownloadStage::Queued
         };
@@ -235,7 +238,7 @@ impl OpenDmEngine {
         self.tasks.write().await.insert(id, task.clone());
         let _ = self.history.upsert(&task);
 
-        if !is_scheduled {
+        if !is_scheduled && !start_paused {
             let (cancel_tx, cancel_rx) = watch::channel(false);
             self.cancel_tokens.write().await.insert(id, cancel_tx);
 

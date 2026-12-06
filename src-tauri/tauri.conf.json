@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "OpenDM — Gestionnaire de téléchargements",
         "width": 1120,
         "height": 720,

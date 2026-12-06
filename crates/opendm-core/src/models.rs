@@ -119,6 +119,9 @@ pub struct StartDownloadRequest {
     #[serde(default)]
     pub download_subtitles: bool,
     pub scheduled_at: Option<DateTime<Utc>>,
+    /// « Télécharger plus tard » : la tâche est créée en pause.
+    #[serde(default)]
+    pub start_paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +137,9 @@ pub struct OpenDmConfig {
     pub intercept_extensions: Vec<String>,
     pub yt_dlp_path: Option<String>,
     pub ffmpeg_path: Option<String>,
+    /// Dossier mémorisé par catégorie (« videos », « music », « compressed »…).
+    #[serde(default)]
+    pub category_dirs: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

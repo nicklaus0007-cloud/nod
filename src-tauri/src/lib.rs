@@ -1,6 +1,8 @@
 use opendm_core::models::{
-    DownloadTask, OpenDmConfig, ProbeResult, StartDownloadRequest, ToolStatus,
+    DownloadTask, OpenDmConfig, PendingIntercept, ProbeResult, StartDownloadRequest, ToolStatus,
 };
+use std::collections::HashMap;
+use std::sync::Mutex;
 use opendm_core::{bridge, OpenDmEngine};
 #[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem};
@@ -13,6 +15,127 @@ use uuid::Uuid;
 
 struct AppState {
     engine: OpenDmEngine,
+    /// Captures du navigateur en attente d'affichage, par id de fenêtre « Info sur le fichier ».
+    intercepts: Mutex<HashMap<String, PendingIntercept>>,
+}
+
+const FILEINFO_PREFIX: &str = "fileinfo-";
+
+/// Ouvre une petite fenêtre « Info sur le fichier téléchargé » au premier plan (façon IDM).
+#[cfg(desktop)]
+fn open_fileinfo_window(app: &tauri::AppHandle, intercept: PendingIntercept) {
+    let id = intercept.id.to_string();
+    let label = format!("{FILEINFO_PREFIX}{id}");
+    if let Some(state) = app.try_state::<AppState>() {
+        state.intercepts.lock().unwrap().insert(id, intercept);
+    }
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        &label,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Info sur le fichier téléchargé")
+    .inner_size(620.0, 340.0)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(true)
+    .always_on_top(true)
+    .center()
+    .focused(true)
+    .build();
+    if let Ok(win) = built {
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+fn get_intercept(state: State<'_, AppState>, id: String) -> Option<PendingIntercept> {
+    state.intercepts.lock().unwrap().get(&id).cloned()
+}
+
+#[tauri::command]
+fn forget_intercept(state: State<'_, AppState>, id: String) {
+    state.intercepts.lock().unwrap().remove(&id);
+}
+
+/// Sélecteur de dossier natif.
+#[tauri::command]
+async fn pick_folder(start: Option<String>) -> Option<String> {
+    #[cfg(desktop)]
+    {
+        let mut dialog = rfd::AsyncFileDialog::new().set_title("Choisir le dossier de téléchargement");
+        if let Some(dir) = start.filter(|d| std::path::Path::new(d).is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog
+            .pick_folder()
+            .await
+            .map(|h| h.path().to_string_lossy().to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = start;
+        None
+    }
+}
+
+/// Ouvre le fichier téléchargé avec l'application par défaut.
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("Introuvable : {path}"));
+    }
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("explorer").arg(p).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(p).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(p).spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Ouvre le dossier et sélectionne le fichier.
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    #[cfg(target_os = "windows")]
+    let r = if p.exists() {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", p.display()))
+            .spawn()
+    } else {
+        std::process::Command::new("explorer")
+            .arg(p.parent().unwrap_or(p))
+            .spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg("-R").arg(p).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open")
+        .arg(p.parent().unwrap_or(p))
+        .spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Redimensionne la fenêtre appelante (passage Info → Progression → Terminé).
+#[tauri::command]
+fn resize_self(window: tauri::WebviewWindow, width: f64, height: f64) {
+    let _ = window.set_size(tauri::LogicalSize::new(width, height));
+}
+
+#[tauri::command]
+fn close_self(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn show_main(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
 }
 
 #[tauri::command]
@@ -105,8 +228,12 @@ pub fn run() {
     {
         builder = builder.on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+                // Seule la fenêtre principale se cache dans la zone de notification ;
+                // les fenêtres « Info sur le fichier » se ferment vraiment.
+                if window.label() == "main" {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
             }
         });
     }
@@ -138,7 +265,27 @@ pub fn run() {
                 let _ = bridge::start_bridge_server(bridge_engine, port).await;
             });
 
-            app.manage(AppState { engine });
+            let watch_engine = engine.clone();
+            app.manage(AppState {
+                engine,
+                intercepts: Mutex::new(HashMap::new()),
+            });
+
+            // Chaque capture envoyée par l'extension ouvre sa fenêtre « Info sur le fichier ».
+            #[cfg(desktop)]
+            {
+                let handle = app.handle().clone();
+                runtime.spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        while let Some(intercept) = watch_engine.take_pending_intercept().await {
+                            open_fileinfo_window(&handle, intercept);
+                        }
+                    }
+                });
+            }
+            #[cfg(mobile)]
+            let _ = watch_engine;
 
             #[cfg(desktop)]
             {
@@ -186,7 +333,15 @@ pub fn run() {
             pause_download,
             resume_download,
             remove_download,
-            take_pending_intercept
+            take_pending_intercept,
+            get_intercept,
+            forget_intercept,
+            pick_folder,
+            open_path,
+            reveal_path,
+            resize_self,
+            close_self,
+            show_main
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

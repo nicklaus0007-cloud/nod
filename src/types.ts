@@ -98,6 +98,7 @@ export interface StartDownloadRequest {
   cookies?: string;
   download_subtitles?: boolean;
   scheduled_at?: string | null;
+  start_paused?: boolean;
 }
 
 export interface OpenDmConfig {
@@ -112,6 +113,7 @@ export interface OpenDmConfig {
   intercept_extensions: string[];
   yt_dlp_path?: string | null;
   ffmpeg_path?: string | null;
+  category_dirs?: Record<string, string>;
 }
 
 export interface ToolStatus {

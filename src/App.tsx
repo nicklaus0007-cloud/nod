@@ -21,7 +21,7 @@ import {
   Smartphone,
   Lock,
 } from "lucide-react";
-import { api } from "./api";
+import { api, isDesktopApp } from "./api";
 import { BandwidthChart } from "./components/BandwidthChart";
 import { BatchDownloadModal } from "./components/BatchDownloadModal";
 import { MobileView } from "./components/MobileView";
@@ -207,7 +207,9 @@ export function App() {
       const totalBps = list.reduce((acc, t) => acc + (t.speed_bps || 0), 0);
       setSpeedHistory((prev) => [...prev.slice(1), totalBps]);
 
-      const pending = await api.takePendingIntercept();
+      // Dans l'application de bureau, chaque capture ouvre sa propre fenêtre
+      // « Info sur le fichier » (côté Rust) ; ici seulement en mode navigateur.
+      const pending = isDesktopApp() ? null : await api.takePendingIntercept();
       if (pending) {
         setWorkflow({
           step: "confirm",
