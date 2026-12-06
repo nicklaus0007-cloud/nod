@@ -9,7 +9,13 @@
     customOverlayPos: null,
   };
 
-  let activeVideo = null;
+  let activeVideo = null; // <video> ou <audio> retenu dans ce cadre
+  let activeKind = null; // "video" | "audio" | "stream" (flux détecté sans élément visible)
+  // Élection entre cadres : une seule barre par onglet.
+  const isTopFrame = window === window.top;
+  let elected = false;
+  let tabSniffed = 0;
+  let lastCandidateArea = -1;
   let hostEl = null;
   let shadow = null;
   let barEl = null;
@@ -207,7 +213,7 @@
         <span class="opendm-grip" title="Déplacer la fenêtre OpenDM">⋮⋮</span>
         <button class="opendm-btn" id="opendm-main-btn">
           <span class="opendm-icon"></span>
-          <span>Télécharger cette vidéo</span>
+          <span id="opendm-main-label">Télécharger cette vidéo</span>
           <span>▾</span>
         </button>
         <button class="opendm-mini" id="opendm-reset-btn" title="Replacer sur le coin du média">↺</button>
@@ -395,11 +401,10 @@
     });
   }
 
-  function findBestVideo() {
-    const videos = Array.from(document.querySelectorAll("video"));
+  function findBestMedia() {
     let best = null;
     let bestArea = 0;
-    for (const v of videos) {
+    for (const v of document.querySelectorAll("video")) {
       const r = v.getBoundingClientRect();
       if (r.width < 180 || r.height < 100) continue;
       if (r.bottom < 0 || r.top > window.innerHeight) continue;
@@ -409,18 +414,59 @@
         best = v;
       }
     }
-    return best;
+    if (best) return { el: best, kind: "video", area: bestArea };
+
+    // Musique : un <audio> (même invisible) qui a une source.
+    for (const a of document.querySelectorAll("audio")) {
+      if (a.currentSrc || a.src || a.querySelector("source")) {
+        return { el: a, kind: "audio", area: 1 };
+      }
+    }
+    // Page principale sans élément exploitable mais flux audio/vidéo détectés par l'extension.
+    if (isTopFrame && tabSniffed > 0) return { el: null, kind: "stream", area: 0.5 };
+    return null;
+  }
+
+  // Annonce le média de ce cadre au service d'arrière-plan, qui désigne le seul cadre
+  // autorisé à afficher la barre.
+  function reportCandidate(force) {
+    const media = findBestMedia();
+    const area = media ? Math.round(media.area) : 0;
+    if (!force && area === lastCandidateArea) return;
+    lastCandidateArea = area;
+    try {
+      ext.runtime.sendMessage({ type: "MEDIA_CANDIDATE", area }, (resp) => {
+        void ext.runtime.lastError;
+        const show = Boolean(resp?.show);
+        tabSniffed = resp?.sniffed || 0;
+        if (show !== elected) {
+          elected = show;
+          positionBar();
+        }
+      });
+    } catch {
+      // Extension rechargée : ce script orphelin ne doit plus rien afficher.
+      elected = false;
+      if (barEl) barEl.style.display = "none";
+    }
   }
 
   function positionBar() {
     if (!barEl || isDragging) return;
-    activeVideo = findBestVideo();
+    const media = findBestMedia();
+    activeVideo = media?.el || null;
+    activeKind = media?.kind || null;
     if (dismissedUrl && dismissedUrl !== window.location.href) dismissedUrl = null;
-    if (!activeVideo || dismissedUrl) {
+    if (!media || !elected || dismissedUrl) {
       barEl.style.display = "none";
       return;
     }
 
+    const label = shadow.getElementById("opendm-main-label");
+    if (label) {
+      label.textContent =
+        activeKind === "video" ? "Télécharger cette vidéo" : "Télécharger ce média";
+    }
     barEl.style.display = "block";
     prefetchCurrentPage();
 
@@ -431,7 +477,10 @@
       return;
     }
 
-    const rect = activeVideo.getBoundingClientRect();
+    // Pas d'élément visible (audio, flux) : coin de la fenêtre.
+    const rect = activeVideo && activeKind === "video"
+      ? activeVideo.getBoundingClientRect()
+      : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
     const barW = barEl.offsetWidth || 235;
     const barH = 30;
     const margin = 8;
@@ -469,9 +518,16 @@
   ensureUI();
   loadSettings();
 
-  const observer = new MutationObserver(() => positionBar());
+  const observer = new MutationObserver(() => {
+    reportCandidate(false);
+    positionBar();
+  });
   observer.observe(document.documentElement, { childList: true, subtree: true });
   window.addEventListener("scroll", positionBar, { passive: true });
   window.addEventListener("resize", positionBar, { passive: true });
-  setInterval(positionBar, 1200);
+  setInterval(() => {
+    reportCandidate(true);
+    positionBar();
+  }, 1200);
+  reportCandidate(true);
 })();

@@ -3,6 +3,31 @@ const OPENDM_URL = "http://127.0.0.1:45678";
 
 const detectedMediaByTab = new Map();
 
+// Une seule barre flottante par onglet : chaque cadre (page, iframes du lecteur…)
+// annonce son meilleur média, le plus grand l'emporte, les autres se cachent.
+const mediaCandidatesByTab = new Map(); // tabId -> Map(frameId -> { area, ts })
+const CANDIDATE_TTL_MS = 4000;
+
+function electFrame(tabId) {
+  const frames = mediaCandidatesByTab.get(tabId);
+  if (!frames) return null;
+  const now = Date.now();
+  let winner = null;
+  let best = 0;
+  for (const [frameId, c] of frames) {
+    if (now - c.ts > CANDIDATE_TTL_MS) {
+      frames.delete(frameId);
+      continue;
+    }
+    // À surface égale, la page principale (frameId 0) passe avant les iframes.
+    if (c.area > best || (c.area === best && winner !== null && frameId < winner)) {
+      best = c.area;
+      winner = frameId;
+    }
+  }
+  return best > 0 ? winner : null;
+}
+
 ext.runtime.onInstalled.addListener(() => {
   ext.storage.local.set({
     autoIntercept: true,
@@ -30,11 +55,11 @@ ext.webRequest.onBeforeRequest.addListener(
     if (details.tabId < 0) return;
     const url = details.url;
     const lower = url.toLowerCase();
+    const path = lower.split("?")[0];
     if (
       lower.includes(".m3u8") ||
       lower.includes(".mpd") ||
-      lower.includes(".mp4?") ||
-      lower.endsWith(".mp4")
+      /\.(mp4|m4a|mp3|aac|ogg|oga|opus|flac|wav|webm)$/.test(path)
     ) {
       const list = detectedMediaByTab.get(details.tabId) || [];
       if (!list.includes(url)) {
@@ -49,6 +74,7 @@ ext.webRequest.onBeforeRequest.addListener(
 
 ext.tabs.onRemoved.addListener((tabId) => {
   detectedMediaByTab.delete(tabId);
+  mediaCandidatesByTab.delete(tabId);
 });
 
 const DEFAULT_EXTENSIONS = [
@@ -110,6 +136,27 @@ ext.downloads.onCreated.addListener(async (item) => {
 });
 
 ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === "MEDIA_CANDIDATE") {
+    const tabId = sender?.tab?.id;
+    const frameId = sender?.frameId ?? 0;
+    if (tabId == null) {
+      sendResponse({ show: true, sniffed: 0 });
+      return false;
+    }
+    let frames = mediaCandidatesByTab.get(tabId);
+    if (!frames) {
+      frames = new Map();
+      mediaCandidatesByTab.set(tabId, frames);
+    }
+    if (msg.area > 0) frames.set(frameId, { area: msg.area, ts: Date.now() });
+    else frames.delete(frameId);
+    sendResponse({
+      show: electFrame(tabId) === frameId,
+      sniffed: (detectedMediaByTab.get(tabId) || []).length,
+    });
+    return false;
+  }
+
   if (msg.type === "GET_TAB_MEDIA") {
     const tabId = msg.tabId ?? sender?.tab?.id;
     sendResponse({ media: tabId != null ? detectedMediaByTab.get(tabId) || [] : [] });
