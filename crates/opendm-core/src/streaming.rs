@@ -37,7 +37,7 @@ pub async fn probe_stream(url: &str, config: &OpenDmConfig) -> Result<ProbeResul
             .args(["-J", "--no-playlist", "--no-warnings", url])
             .output()
             .await
-            .map_err(|e| anyhow!("Impossible de lancer yt-dlp ({yt_dlp}): {e}"))?;
+            .map_err(|e| anyhow!("Impossible de lancer yt-dlp ({}): {e}", yt_dlp_path.display()))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

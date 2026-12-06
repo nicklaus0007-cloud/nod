@@ -143,6 +143,7 @@ impl OpenDmEngine {
         req: StartDownloadRequest,
     ) -> Result<PendingIntercept> {
         let probe = self.probe(&req.url).await?;
+        let cookies = streaming::cookies_for_url(&req.url, req.cookies.as_deref());
         let item = PendingIntercept {
             id: Uuid::new_v4(),
             url: req.url,
@@ -151,7 +152,7 @@ impl OpenDmEngine {
             target_container: req.target_container,
             referrer: req.referrer,
             user_agent: req.user_agent,
-            cookies: streaming::cookies_for_url(&req.url, req.cookies.as_deref()),
+            cookies,
             probe,
             created_at: Utc::now(),
         };
