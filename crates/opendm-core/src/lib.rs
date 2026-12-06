@@ -496,9 +496,13 @@ impl OpenDmEngine {
     async fn complete_task(&self, id: Uuid, final_size: u64, sha256: Option<String>) {
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
             t.stage = DownloadStage::Completed;
-            t.downloaded_bytes = final_size;
-            if t.total_bytes.is_none() {
+            if final_size > 0 {
+                // Taille réelle du fichier final (yt-dlp ne rapporte que le dernier flux
+                // téléchargé, ex. la piste audio, avant la fusion audio + vidéo).
+                t.downloaded_bytes = final_size;
                 t.total_bytes = Some(final_size);
+            } else if t.total_bytes.is_none() {
+                t.total_bytes = Some(t.downloaded_bytes);
             }
             t.sha256 = sha256;
             t.speed_bps = 0;

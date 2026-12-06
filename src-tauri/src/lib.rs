@@ -266,14 +266,25 @@ fn open_path(path: String) -> Result<(), String> {
 fn reveal_path(path: String) -> Result<(), String> {
     let p = std::path::Path::new(&path);
     #[cfg(target_os = "windows")]
-    let r = if p.exists() {
-        std::process::Command::new("explorer")
-            .arg(format!("/select,{}", p.display()))
-            .spawn()
-    } else {
-        std::process::Command::new("explorer")
-            .arg(p.parent().unwrap_or(p))
-            .spawn()
+    let r = {
+        use std::os::windows::process::CommandExt;
+        // L'Explorateur lit sa ligne de commande lui-même : « /select,"chemin" » doit être
+        // passé tel quel. Via .arg(), Rust entoure tout l'argument de guillemets et
+        // l'Explorateur, qui ne le comprend plus, ouvre « Documents ».
+        if p.is_file() {
+            std::process::Command::new("explorer")
+                .raw_arg(format!("/select,\"{}\"", p.display()))
+                .spawn()
+        } else {
+            let dir = if p.is_dir() {
+                p
+            } else {
+                p.parent().unwrap_or(p)
+            };
+            std::process::Command::new("explorer")
+                .raw_arg(format!("\"{}\"", dir.display()))
+                .spawn()
+        }
     };
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg("-R").arg(p).spawn();
