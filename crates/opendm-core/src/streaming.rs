@@ -679,8 +679,7 @@ impl YtDlpJob<'_> {
         // et conservé pour expliquer l'échec.
         let stderr_task = child.stderr.take().map(|err| {
             tokio::spawn(async move {
-                let mut lines = BufReader::new(err).split(b'
-');
+                let mut lines = BufReader::new(err).split(b'\n');
                 let mut kept: Vec<String> = Vec::new();
                 while let Ok(Some(raw)) = lines.next_segment().await {
                     let l = String::from_utf8_lossy(&raw).trim().to_string();
@@ -696,8 +695,7 @@ impl YtDlpJob<'_> {
             })
         });
         // Lecture en octets : un caractère non UTF-8 ne doit jamais interrompre le téléchargement.
-        let mut reader = BufReader::new(stdout).split(b'
-');
+        let mut reader = BufReader::new(stdout).split(b'\n');
 
         loop {
             tokio::select! {
