@@ -60,21 +60,30 @@ fn forget_intercept(state: State<'_, AppState>, id: String) {
 
 /// Sélecteur de dossier natif.
 #[tauri::command]
-async fn pick_folder(start: Option<String>) -> Option<String> {
+async fn pick_folder(app: tauri::AppHandle, start: Option<String>) -> Option<String> {
     #[cfg(desktop)]
     {
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Choisir le dossier de téléchargement");
+        use tauri_plugin_dialog::DialogExt;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_title("Choisir le dossier de téléchargement");
         if let Some(dir) = start.filter(|d| std::path::Path::new(d).is_dir()) {
             dialog = dialog.set_directory(dir);
         }
-        dialog
-            .pick_folder()
-            .await
-            .map(|h| h.path().to_string_lossy().to_string())
+        dialog.pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+        rx.await
+            .ok()
+            .flatten()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string())
     }
     #[cfg(not(desktop))]
     {
-        let _ = start;
+        let _ = (app, start);
         None
     }
 }
@@ -223,6 +232,11 @@ pub fn run() {
     ));
 
     let mut builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_dialog::init());
+    }
 
     #[cfg(desktop)]
     {
