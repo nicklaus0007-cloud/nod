@@ -215,7 +215,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Flux de lecteur (adresse technique) : le fichier prend le titre de l'onglet.
     let filename = msg.filename;
     if (!filename && msg.useTabTitle) {
-      const title = cleanTitle(sender?.tab?.title || "");
+      // Nom affiché par le lecteur, sinon titre de l'onglet.
+      const title = cleanTitle(msg.title || "") || cleanTitle(sender?.tab?.title || "");
       if (title) filename = `${title}.${msg.target_container || "mp4"}`;
     }
     sendToOpenDm({
@@ -324,6 +325,7 @@ function cleanTitle(raw) {
     if (i > 0 && t.length - i - sep.length <= 25) t = t.slice(0, i).trim();
   }
   t = t
+    .replace(/\.(mp4|mkv|avi|webm|mov|m4v|ts|m3u8)$/i, "")
     .replace(/^(regarder|voir|watch)\s+/i, "")
     .replace(/\s+(en )?streaming.*$/i, "")
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")

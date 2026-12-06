@@ -357,6 +357,23 @@
     return { manifest, files: files.slice(0, 3), direct };
   }
 
+  // Nom affiché par le lecteur : dans une iframe de lecteur, son titre de page est
+  // en général le nom du fichier (ex. « Film.2026.1080p.WEBRip.x264 »).
+  function playerTitle() {
+    if (isTopFrame) return "";
+    const generic = /^(video|vidéo|player|lecteur|embed|watch|loading|untitled|stream)$/i;
+    const candidates = [
+      document.title,
+      document.querySelector('meta[property="og:title"]')?.content,
+      document.querySelector('meta[name="title"]')?.content,
+    ];
+    for (const c of candidates) {
+      const t = (c || "").replace(/\s+/g, " ").trim();
+      if (t.length >= 3 && !generic.test(t) && !/^https?:/i.test(t)) return t;
+    }
+    return "";
+  }
+
   function addTitle(text) {
     if (!text) return;
     const el = document.createElement("div");
@@ -380,6 +397,7 @@
       url,
       referrer: window.location.href, // page du lecteur : exigée par le serveur vidéo
       useTabTitle: true,
+      title: playerTitle() || undefined,
       ...extra,
     });
 
@@ -404,12 +422,13 @@
     const hasStreams = Boolean(manifest || files.length);
 
     if (hasStreams) {
-      addTitle(ctx.title);
+      addTitle(playerTitle() || ctx.title);
       // 2. Flux HLS / DASH : une entrée par qualité (analysée par yt-dlp).
       if (manifest) {
         const mp = ctx.manifestProbe || { state: "pending", formats: [] };
-        if (mp.state === "ok" && mp.formats.length) {
-          for (const fmt of mp.formats) {
+        const videoFormats = mp.state === "ok" ? mp.formats.filter((f) => f.ext !== "mp3") : [];
+        if (videoFormats.length) {
+          for (const fmt of videoFormats) {
             addItem(fmt.label, () =>
               streamDownload(manifest, { format_id: fmt.format_id, target_container: fmt.ext })
             , manifest);
@@ -421,6 +440,19 @@
             manifest
           );
         }
+        // Autres formats de fichier pour la meilleure qualité.
+        if (!isAudio) {
+          addItem("MKV • meilleure qualité", () =>
+            streamDownload(manifest, {
+              format_id: "bestvideo+bestaudio/best",
+              target_container: "mkv",
+            }), "Conteneur Matroska : accepte toutes les pistes (audio, sous-titres)");
+          addItem("TS • meilleure qualité (flux d'origine)", () =>
+            streamDownload(manifest, { format_id: "best", target_container: "ts" }),
+            "Segments MPEG-TS du flux recollés tels quels, sans conversion");
+        }
+        addItem("MP3 • audio seul", () =>
+          streamDownload(manifest, { format_id: "bestaudio/best", target_container: "mp3" }));
       }
       // 3. Fichiers directs lus par le lecteur.
       for (const u of files) {

@@ -648,6 +648,10 @@ impl YtDlpJob<'_> {
                 "mp4" | "mkv" | "webm" => {
                     cmd.args(["--merge-output-format", container]);
                 }
+                // Flux d'origine, sans conversion : segments MPEG-TS du HLS mis bout à bout.
+                "ts" => {
+                    cmd.arg("--hls-use-mpegts");
+                }
                 _ => {}
             }
         }
