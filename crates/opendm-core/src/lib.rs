@@ -142,7 +142,15 @@ impl OpenDmEngine {
         &self,
         req: StartDownloadRequest,
     ) -> Result<PendingIntercept> {
-        let probe = self.probe(&req.url).await?;
+        let cfg = self.config.read().await.clone();
+        let probe = detector::probe_url_with(
+            &self.client,
+            &req.url,
+            &cfg,
+            req.referrer.as_deref(),
+            req.user_agent.as_deref(),
+        )
+        .await?;
         let cookies = streaming::cookies_for_url(&req.url, req.cookies.as_deref());
         let item = PendingIntercept {
             id: Uuid::new_v4(),
@@ -178,7 +186,17 @@ impl OpenDmEngine {
     /// Starts (or schedules/queues) the 6-stage OpenDM download pipeline.
     pub async fn start_download(&self, req: StartDownloadRequest) -> Result<DownloadTask> {
         let cfg = self.config.read().await.clone();
-        let probe = self.probe(&req.url).await?;
+        let probe = {
+            let cfg = self.config.read().await.clone();
+            detector::probe_url_with(
+                &self.client,
+                &req.url,
+                &cfg,
+                req.referrer.as_deref(),
+                req.user_agent.as_deref(),
+            )
+            .await?
+        };
 
         let raw_filename = req.filename.unwrap_or_else(|| probe.filename.clone());
         let filename = adjust_extension_if_needed(&raw_filename, req.target_container.as_deref());
@@ -410,7 +428,17 @@ impl OpenDmEngine {
             .await
             .ok_or_else(|| anyhow!("Tâche introuvable"))?;
 
-        let probe = self.probe(&existing.url).await?;
+        let probe = {
+            let cfg = self.config.read().await.clone();
+            detector::probe_url_with(
+                &self.client,
+                &existing.url,
+                &cfg,
+                existing.referrer.as_deref(),
+                existing.user_agent.as_deref(),
+            )
+            .await?
+        };
         let output_path = PathBuf::from(&existing.output_path);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.cancel_tokens.write().await.insert(id, cancel_tx);

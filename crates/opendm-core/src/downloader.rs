@@ -352,7 +352,7 @@ where
 
     let resp = apply_headers(client.get(url), &headers).send().await?;
     if !resp.status().is_success() {
-        return Err(anyhow!("HTTP error: {}", resp.status()));
+        return Err(http_status_error(resp.status()));
     }
 
     let total = total_bytes.or_else(|| resp.content_length());
@@ -411,5 +411,16 @@ mod tests {
         assert_eq!(specs[0].end, 249);
         assert_eq!(specs[3].start, 750);
         assert_eq!(specs[3].end, 999);
+    }
+}
+
+/// Message d'erreur lisible pour un refus du serveur.
+fn http_status_error(status: reqwest::StatusCode) -> anyhow::Error {
+    match status.as_u16() {
+        403 => anyhow!(
+            "Le serveur refuse le téléchargement (HTTP 403). Cette adresse est sans doute une page              de lecteur ou un lien expiré : lancez la lecture puis choisissez le flux du lecteur              dans la barre OpenDM."
+        ),
+        404 | 410 => anyhow!("Fichier introuvable sur le serveur (HTTP {}).", status.as_u16()),
+        _ => anyhow!("HTTP error: {status}"),
     }
 }

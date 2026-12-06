@@ -102,6 +102,18 @@ fn probe_cache_key(url: &Url) -> String {
 /// Stage 3: Type de Contenu
 /// Determines whether a URL is a StandardFile (direct HTTP/HTTPS) or StreamingVideo (HLS/DASH/YouTube/etc.)
 pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) -> Result<ProbeResult> {
+    probe_url_with(client, url_str, config, None, None).await
+}
+
+/// Comme `probe_url`, avec le Referer et l'User-Agent du navigateur : beaucoup de
+/// serveurs vidéo (lecteurs intégrés, CDN à jeton) refusent la requête sans eux (403).
+pub async fn probe_url_with(
+    client: &Client,
+    url_str: &str,
+    config: &OpenDmConfig,
+    referer: Option<&str>,
+    user_agent: Option<&str>,
+) -> Result<ProbeResult> {
     let parsed = Url::parse(url_str)?;
     let host = parsed.host_str().unwrap_or("").to_lowercase();
     let path_lower = parsed.path().to_lowercase();
@@ -145,7 +157,14 @@ pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) ->
     }
 
     // Standard HTTP/HTTPS HEAD probe
-    let resp = client.head(url_str).send().await;
+    let mut head = client.head(url_str);
+    if let Some(r) = referer.filter(|r| !r.is_empty()) {
+        head = head.header(reqwest::header::REFERER, r);
+    }
+    if let Some(ua) = user_agent.filter(|u| !u.is_empty()) {
+        head = head.header(reqwest::header::USER_AGENT, ua);
+    }
+    let resp = head.send().await;
     let headers = match resp {
         Ok(r) if r.status().is_success() => Some(r.headers().clone()),
         _ => None,
@@ -188,7 +207,19 @@ pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) ->
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_disposition_filename);
 
-    let filename = cd_filename.unwrap_or_else(|| infer_filename_from_url(&parsed, "download.bin"));
+    let mut filename =
+        cd_filename.unwrap_or_else(|| infer_filename_from_url(&parsed, "download.bin"));
+    // Flux servi depuis une adresse sans extension (jeton de CDN) : on la déduit du type.
+    if let Some(ext) = mime_type.as_deref().and_then(ext_for_media_mime) {
+        let has_ext = filename
+            .rsplit_once('.')
+            .map(|(_, e)| (1..=4).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or(false);
+        if !has_ext || filename.ends_with(".bin") {
+            let base = filename.trim_end_matches(".bin").to_string();
+            filename = format!("{}.{ext}", if base.is_empty() { "video" } else { &base });
+        }
+    }
 
     Ok(ProbeResult {
         url: url_str.to_string(),
@@ -316,4 +347,22 @@ mod probe_cache_tests {
         let u = Url::parse("https://vimeo.com/123#t=5").unwrap();
         assert_eq!(probe_cache_key(&u), "https://vimeo.com/123");
     }
+}
+
+/// Extension de fichier d'un type MIME audio / vidéo courant.
+fn ext_for_media_mime(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "video/quicktime" => "mov",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/aac" => "aac",
+        "audio/ogg" => "ogg",
+        "audio/opus" => "opus",
+        "audio/flac" => "flac",
+        "audio/wav" | "audio/x-wav" => "wav",
+        _ => return None,
+    })
 }

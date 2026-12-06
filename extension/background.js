@@ -49,27 +49,58 @@ ext.contextMenus.onClicked.addListener((info, tab) => {
   }
 });
 
-// Sniff HLS (.m3u8), DASH (.mpd), and direct video streams on web pages
+// Repère les flux audio / vidéo lus par la page (HLS .m3u8, DASH .mpd, fichiers directs).
+// Beaucoup de lecteurs servent la vidéo depuis une adresse sans extension
+// (jeton, CDN) : on se fie aussi au type de requête et au Content-Type.
+function rememberMedia(tabId, url) {
+  if (tabId < 0 || !/^https?:/i.test(url)) return;
+  const path = url.toLowerCase().split("?")[0];
+  // Morceaux d'un flux déjà repéré par son manifeste : inutiles seuls.
+  if (/\.(ts|m4s|aac\.ts|vtt|srt)$/.test(path) || /\/(seg|segment|chunk|frag)[-_]?\d+/.test(path)) return;
+  const list = detectedMediaByTab.get(tabId) || [];
+  if (list.includes(url)) return;
+  list.unshift(url);
+  if (list.length > 15) list.pop();
+  detectedMediaByTab.set(tabId, list);
+}
+
 ext.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (details.tabId < 0) return;
-    const url = details.url;
-    const lower = url.toLowerCase();
+    // Nouvelle page dans l'onglet : on oublie les flux de la page précédente.
+    if (details.type === "main_frame") {
+      detectedMediaByTab.delete(details.tabId);
+      mediaCandidatesByTab.delete(details.tabId);
+      return;
+    }
+    const lower = details.url.toLowerCase();
     const path = lower.split("?")[0];
     if (
       lower.includes(".m3u8") ||
       lower.includes(".mpd") ||
-      /\.(mp4|m4a|mp3|aac|ogg|oga|opus|flac|wav|webm)$/.test(path)
+      /\.(mp4|m4v|mkv|mov|m4a|mp3|aac|ogg|oga|opus|flac|wav|webm)$/.test(path)
     ) {
-      const list = detectedMediaByTab.get(details.tabId) || [];
-      if (!list.includes(url)) {
-        list.unshift(url);
-        if (list.length > 15) list.pop();
-        detectedMediaByTab.set(details.tabId, list);
-      }
+      rememberMedia(details.tabId, details.url);
     }
   },
   { urls: ["<all_urls>"] }
+);
+
+ext.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    const ct = (
+      (details.responseHeaders || []).find((h) => h.name.toLowerCase() === "content-type")
+        ?.value || ""
+    ).toLowerCase();
+    const isManifest = ct.includes("mpegurl") || ct.includes("dash+xml");
+    const isMediaType = /^(video|audio)\//.test(ct) && !ct.startsWith("video/mp2t");
+    if (isManifest || isMediaType || (details.type === "media" && !ct.startsWith("text/"))) {
+      rememberMedia(details.tabId, details.url);
+    }
+  },
+  { urls: ["<all_urls>"] },
+  ["responseHeaders"]
 );
 
 ext.tabs.onRemoved.addListener((tabId) => {

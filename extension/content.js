@@ -317,39 +317,98 @@
     menuEl.appendChild(btn);
   }
 
-  function renderMenu(targetUrl, formats, sniffed) {
+  function streamLabel(url) {
+    const path = url.toLowerCase().split("?")[0];
+    if (path.includes(".m3u8")) return "Flux HLS (.m3u8)";
+    if (path.includes(".mpd")) return "Flux DASH (.mpd)";
+    const ext = path.match(/\.(mp4|m4v|mkv|mov|webm|m4a|mp3|aac|ogg|opus|flac|wav)$/)?.[1];
+    return ext ? `Fichier .${ext}` : "Flux lu par le lecteur";
+  }
+
+  // Adresse directe lue par le <video>/<audio> (hors blob: des lecteurs MSE).
+  function playerSource() {
+    const src = activeVideo?.currentSrc || "";
+    return /^https?:/i.test(src) ? src : null;
+  }
+
+  // probeState : "pending" (analyse en cours), "ok" (yt-dlp connaît la page), "none" (page non prise en charge).
+  function renderMenu(targetUrl, formats, sniffed, probeState) {
     if (!menuEl) return;
     menuEl.innerHTML = "";
 
+    // Flux réellement lus par la page : ce sont eux qu'il faut télécharger quand le site
+    // n'est pas pris en charge par yt-dlp (lecteurs intégrés, hébergeurs vidéo…).
+    // Le Referer est la page du lecteur, que le serveur vidéo exige souvent.
+    const direct = playerSource();
+    const streams = [];
+    if (direct) streams.push(direct);
+    for (const u of sniffed || []) if (!streams.includes(u)) streams.push(u);
+    const streamItems = streams.slice(0, 6);
+    const isAudio = activeKind !== "video";
+
+    const addStreams = () => {
+      for (const streamUrl of streamItems) {
+        const label = streamUrl === direct
+          ? `${isAudio ? "Audio" : "MP4"} • ${isAudio ? "son" : "vidéo"} du lecteur`
+          : `▶ ${streamLabel(streamUrl)}`;
+        addItem(
+          label,
+          () =>
+            triggerDownload({
+              url: streamUrl,
+              target_container: streamUrl.toLowerCase().includes(".m3u8") ||
+                streamUrl.toLowerCase().includes(".mpd")
+                ? (isAudio ? "m4a" : "mp4")
+                : undefined,
+              referrer: window.location.href,
+            }),
+          streamUrl
+        );
+      }
+    };
+
+    if (probeState === "ok" && formats.length) {
+      for (const fmt of formats) {
+        addItem(fmt.label, () =>
+          triggerDownload({
+            url: targetUrl,
+            format_id: fmt.format_id,
+            target_container: fmt.ext,
+          })
+        );
+      }
+      addStreams();
+      return;
+    }
+
+    if (streamItems.length) {
+      // Flux détectés : proposés en premier ; les qualités génériques ne sont montrées
+      // que tant que l'analyse n'a pas dit que la page n'est pas prise en charge.
+      addStreams();
+      if (probeState === "pending") {
+        for (const fmt of formats) {
+          addItem(fmt.label, () =>
+            triggerDownload({ url: targetUrl, format_id: fmt.format_id, target_container: fmt.ext })
+          );
+        }
+      }
+      return;
+    }
+
+    if (probeState === "none") {
+      const note = document.createElement("div");
+      note.className = "opendm-item";
+      note.style.opacity = "0.75";
+      note.style.cursor = "default";
+      note.textContent = "Lancez la lecture : le flux apparaîtra ici.";
+      menuEl.appendChild(note);
+      return;
+    }
+
     for (const fmt of formats) {
       addItem(fmt.label, () =>
-        triggerDownload({
-          url: targetUrl,
-          format_id: fmt.format_id,
-          target_container: fmt.ext,
-        })
+        triggerDownload({ url: targetUrl, format_id: fmt.format_id, target_container: fmt.ext })
       );
-    }
-
-    for (const streamUrl of (sniffed || []).slice(0, 6)) {
-      const label = streamUrl.includes(".m3u8")
-        ? "Flux HLS (.m3u8)"
-        : streamUrl.includes(".mpd")
-          ? "Flux DASH (.mpd)"
-          : "Flux vidéo (.mp4)";
-      addItem(
-        `▶ ${label} — ${streamUrl.split("/").pop()?.split("?")[0] || "stream"}`,
-        () => triggerDownload({ url: streamUrl, target_container: "mp4" }),
-        streamUrl
-      );
-    }
-
-    const videoSrc =
-      activeVideo?.currentSrc && activeVideo.currentSrc.startsWith("http")
-        ? activeVideo.currentSrc
-        : null;
-    if (videoSrc && !(sniffed || []).includes(videoSrc)) {
-      addItem("Flux direct <video> (.mp4)", () => triggerDownload({ url: videoSrc }));
     }
   }
 
@@ -365,26 +424,28 @@
       sniffed = resp?.media || [];
     });
 
-    const exactFormats = (r) => (r?.ok ? r.probe?.formats || [] : []);
+    // yt-dlp connaît la page seulement si l'analyse renvoie un flux avec des qualités.
+    const exactFormats = (r) =>
+      r?.ok && r.probe?.content_type === "streaming_video" ? r.probe?.formats || [] : [];
+    const stateOf = (r) => (exactFormats(r).length ? "ok" : "none");
 
     if (entry.result) {
       // Analyse déjà prête : affichage immédiat de la liste exacte.
       await mediaPromise;
       const fmts = exactFormats(entry.result);
-      renderMenu(targetUrl, fmts.length ? fmts : QUICK_FORMATS, sniffed);
+      renderMenu(targetUrl, fmts, sniffed, stateOf(entry.result));
       return;
     }
 
-    // Pas encore prête : menu générique immédiat, remplacé dès que l'analyse arrive.
-    renderMenu(targetUrl, QUICK_FORMATS, sniffed);
+    // Pas encore prête : menu immédiat, corrigé dès que l'analyse arrive.
+    renderMenu(targetUrl, QUICK_FORMATS, sniffed, "pending");
     await mediaPromise;
     if (menuOpen && window.location.href === targetUrl) {
-      renderMenu(targetUrl, QUICK_FORMATS, sniffed);
+      renderMenu(targetUrl, QUICK_FORMATS, sniffed, "pending");
     }
     const result = await entry.promise;
-    const fmts = exactFormats(result);
-    if (fmts.length && menuOpen && window.location.href === targetUrl) {
-      renderMenu(targetUrl, fmts, sniffed);
+    if (menuOpen && window.location.href === targetUrl) {
+      renderMenu(targetUrl, exactFormats(result), sniffed, stateOf(result));
     }
   }
 
@@ -395,6 +456,7 @@
     if (barEl) barEl.style.display = "none";
     ext.runtime.sendMessage({
       type: "SEND_TO_OPENDM",
+      // Page intégrée (iframe) : la page parente ; flux : la page du lecteur (dans payload).
       referrer: document.referrer || window.location.href,
       user_agent: navigator.userAgent,
       ...payload,
