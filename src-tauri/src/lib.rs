@@ -21,7 +21,159 @@ struct AppState {
 
 const FILEINFO_PREFIX: &str = "fileinfo-";
 
-/// Ouvre une petite fenêtre « Info sur le fichier téléchargé » au premier plan (façon IDM).
+/// Taille et position mémorisées d'une fenêtre (taille en unités logiques, position en pixels écran).
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Geom {
+    width: f64,
+    height: f64,
+    x: Option<i32>,
+    y: Option<i32>,
+    #[serde(default)]
+    maximized: bool,
+}
+
+/// Géométrie des fenêtres, conservée d'une ouverture à l'autre (window-state.json).
+#[derive(Default)]
+struct WindowMemory {
+    path: Option<std::path::PathBuf>,
+    map: Mutex<HashMap<String, Geom>>,
+    dirty: std::sync::atomic::AtomicBool,
+}
+
+impl WindowMemory {
+    fn load(path: Option<std::path::PathBuf>) -> Self {
+        let map = path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            map: Mutex::new(map),
+            dirty: Default::default(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Geom> {
+        self.map.lock().unwrap().get(key).copied()
+    }
+
+    fn update(&self, key: &str, f: impl FnOnce(&mut Geom)) {
+        let mut map = self.map.lock().unwrap();
+        f(map.entry(key.to_string()).or_default());
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn flush(&self) {
+        if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let Some(path) = &self.path else { return };
+        let json = serde_json::to_string_pretty(&*self.map.lock().unwrap()).unwrap_or_default();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Toutes les fenêtres « Info sur le fichier » partagent la même taille mémorisée.
+fn geom_key(label: &str) -> &str {
+    if label.starts_with(FILEINFO_PREFIX) {
+        "fileinfo"
+    } else {
+        label
+    }
+}
+
+/// Le point (x, y) est-il visible sur un des écrans actuels ?
+#[cfg(desktop)]
+fn on_screen(app: &tauri::AppHandle, x: i32, y: i32) -> bool {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .any(|m| {
+            let p = m.position();
+            let s = m.size();
+            x >= p.x - 50
+                && y >= p.y - 10
+                && x < p.x + s.width as i32 - 100
+                && y < p.y + s.height as i32 - 60
+        })
+}
+
+/// Applique la taille / position mémorisée à une fenêtre (sans l'afficher).
+#[cfg(desktop)]
+fn restore_geometry(win: &tauri::WebviewWindow, center_if_unknown: bool) {
+    let app = win.app_handle();
+    let geom = app
+        .try_state::<WindowMemory>()
+        .and_then(|m| m.get(geom_key(win.label())));
+    let Some(g) = geom else {
+        if center_if_unknown {
+            let _ = win.center();
+        }
+        return;
+    };
+    if g.width >= 200.0 && g.height >= 150.0 {
+        let _ = win.set_size(tauri::LogicalSize::new(g.width, g.height));
+    }
+    match (g.x, g.y) {
+        (Some(x), Some(y)) if on_screen(app, x, y) => {
+            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+        _ => {
+            let _ = win.center();
+        }
+    }
+    if g.maximized {
+        let _ = win.maximize();
+    }
+}
+
+/// Mémorise la taille / position quand l'utilisateur redimensionne ou déplace une fenêtre.
+#[cfg(desktop)]
+fn remember_geometry(window: &tauri::Window, event: &WindowEvent) {
+    let Some(mem) = window.app_handle().try_state::<WindowMemory>() else {
+        return;
+    };
+    let key = geom_key(window.label());
+    // Fenêtre réduite dans la barre des tâches : rien à mémoriser.
+    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    match event {
+        WindowEvent::Resized(size) => {
+            if size.width < 50 || size.height < 50 {
+                return;
+            }
+            let scale = window.scale_factor().unwrap_or(1.0);
+            mem.update(key, |g| {
+                g.maximized = maximized;
+                if !maximized {
+                    g.width = size.width as f64 / scale;
+                    g.height = size.height as f64 / scale;
+                }
+            });
+        }
+        WindowEvent::Moved(pos) => {
+            if maximized || pos.x <= -30000 || pos.y <= -30000 {
+                return;
+            }
+            mem.update(key, |g| {
+                g.x = Some(pos.x);
+                g.y = Some(pos.y);
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Ouvre une fenêtre « Info sur le fichier téléchargé » au premier plan (façon IDM).
+///
+/// Elle est indépendante de la fenêtre principale : OpenDM peut rester masqué,
+/// réduit ou en arrière-plan, seule cette fenêtre passe devant les autres.
 #[cfg(desktop)]
 fn open_fileinfo_window(app: &tauri::AppHandle, intercept: PendingIntercept) {
     let id = intercept.id.to_string();
@@ -36,14 +188,19 @@ fn open_fileinfo_window(app: &tauri::AppHandle, intercept: PendingIntercept) {
     )
     .title("Info sur le fichier téléchargé")
     .inner_size(620.0, 340.0)
-    .resizable(false)
-    .maximizable(false)
+    .min_inner_size(420.0, 250.0)
+    .resizable(true)
+    .maximizable(true)
     .minimizable(true)
     .always_on_top(true)
-    .center()
-    .focused(true)
+    .skip_taskbar(false)
+    .visible(false)
+    .focused(false)
     .build();
     if let Ok(win) = built {
+        restore_geometry(&win, true);
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
         let _ = win.set_focus();
     }
 }
@@ -241,13 +398,22 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // Seule la fenêtre principale se cache dans la zone de notification ;
-                // les fenêtres « Info sur le fichier » se ferment vraiment.
-                if window.label() == "main" {
-                    let _ = window.hide();
-                    api.prevent_close();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // Seule la fenêtre principale se cache dans la zone de notification ;
+                    // les fenêtres « Info sur le fichier » se ferment vraiment.
+                    if window.label() == "main" {
+                        let _ = window.hide();
+                        api.prevent_close();
+                    }
+                    if let Some(mem) = window.app_handle().try_state::<WindowMemory>() {
+                        mem.flush();
+                    }
                 }
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    remember_geometry(window, event);
+                }
+                _ => {}
             }
         });
     }
@@ -284,6 +450,30 @@ pub fn run() {
                 engine,
                 intercepts: Mutex::new(HashMap::new()),
             });
+
+            // Taille / position des fenêtres mémorisées d'une ouverture à l'autre.
+            #[cfg(desktop)]
+            {
+                let path = app
+                    .path()
+                    .app_config_dir()
+                    .ok()
+                    .map(|d| d.join("window-state.json"));
+                app.manage(WindowMemory::load(path));
+                if let Some(main) = app.get_webview_window("main") {
+                    restore_geometry(&main, false);
+                    let _ = main.show();
+                }
+                let handle = app.handle().clone();
+                runtime.spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        if let Some(mem) = handle.try_state::<WindowMemory>() {
+                            mem.flush();
+                        }
+                    }
+                });
+            }
 
             // Chaque capture envoyée par l'extension ouvre sa fenêtre « Info sur le fichier ».
             #[cfg(desktop)]
@@ -324,6 +514,9 @@ pub fn run() {
                             }
                         }
                         "quit" => {
+                            if let Some(mem) = app.try_state::<WindowMemory>() {
+                                mem.flush();
+                            }
                             app.exit(0);
                         }
                         _ => {}

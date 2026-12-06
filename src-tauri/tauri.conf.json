@@ -16,9 +16,11 @@
         "title": "OpenDM — Gestionnaire de téléchargements",
         "width": 1120,
         "height": 720,
-        "minWidth": 880,
-        "minHeight": 560,
-        "resizable": true
+        "minWidth": 520,
+        "minHeight": 360,
+        "resizable": true,
+        "center": true,
+        "visible": false
       }
     ],
     "security": {

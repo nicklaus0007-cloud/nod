@@ -535,3 +535,13 @@ table.dl-table tbody tr:hover td {
   border-radius: 8px;
   font-size: 12px;
 }
+
+/* Fenêtre principale réduite par l'utilisateur : la mise en page s'adapte. */
+@media (max-width: 820px) {
+  .toolbar {
+    flex-wrap: wrap;
+  }
+  .sidebar {
+    width: 160px;
+  }
+}

@@ -37,14 +37,6 @@ const CATEGORIES: { value: Cat; label: string }[] = [
   { value: "other", label: "Général" },
 ];
 
-const SIZES: Record<Phase, [number, number]> = {
-  loading: [620, 340],
-  info: [620, 340],
-  progress: [620, 330],
-  complete: [560, 300],
-  failed: [560, 260],
-};
-
 const EXT_CAT: Record<string, Cat> = Object.fromEntries([
   ...["mp4", "mkv", "webm", "avi", "mov", "flv", "ts", "m4v", "wmv", "3gp"].map((e) => [e, "videos"]),
   ...["mp3", "m4a", "aac", "flac", "ogg", "wav", "opus", "wma"].map((e) => [e, "music"]),
@@ -148,7 +140,7 @@ const S = {
     background: "var(--bg)",
     color: "var(--text)",
     fontSize: 13,
-    overflow: "hidden",
+    overflow: "auto",
   },
   grid: {
     display: "grid",
@@ -170,6 +162,7 @@ const S = {
   },
   buttons: {
     display: "flex",
+    flexWrap: "wrap" as const,
     justifyContent: "flex-end",
     gap: 8,
     marginTop: "auto",
@@ -212,11 +205,6 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
       localStorage.getItem("opendm-mode") || "dark"
     );
   }, []);
-
-  useEffect(() => {
-    const [w, h] = SIZES[phase];
-    api.resizeSelf(w, h).catch(() => {});
-  }, [phase]);
 
   // Chargement de la capture et de la configuration.
   useEffect(() => {
@@ -409,7 +397,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
           start(false);
         }}
       >
-        <div style={{ display: "flex", gap: 12, flex: 1, minHeight: 0 }}>
+        <div style={{ display: "flex", gap: 12, flex: 1, minHeight: "fit-content" }}>
           <div style={{ ...S.grid, flex: 1, alignContent: "start" }}>
             <label style={S.label}>URL</label>
             <input className="input" style={S.input} value={intercept.url} readOnly title={intercept.url} />
@@ -510,10 +498,10 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
       return (
         <div style={S.page}>
           <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-            <CheckCircle2 size={36} color="var(--success)" />
-            <div>
+            <CheckCircle2 size={36} color="var(--success)" style={{ flexShrink: 0 }} />
+            <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 15, fontWeight: 600 }}>Téléchargement terminé</div>
-              <div style={{ ...S.muted, ...S.ellipsis, maxWidth: 460 }} title={task.filename}>
+              <div style={{ ...S.muted, ...S.ellipsis }} title={task.filename}>
                 {task.filename}
               </div>
             </div>
