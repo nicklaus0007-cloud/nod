@@ -32,7 +32,6 @@ pub async fn probe_stream(url: &str, config: &OpenDmConfig) -> Result<ProbeResul
     {
         let yt_dlp_path =
             crate::tools::resolve(crate::tools::Tool::YtDlp, config.yt_dlp_path.as_deref()).await;
-        let yt_dlp = yt_dlp_path.display();
 
         let output = crate::tools::command(&yt_dlp_path)
             .args(["-J", "--no-playlist", "--no-warnings", url])
@@ -392,92 +391,48 @@ where
     {
         let yt_dlp_path =
             crate::tools::resolve(crate::tools::Tool::YtDlp, config.yt_dlp_path.as_deref()).await;
-        let yt_dlp = yt_dlp_path.display();
     let fmt = format_id.unwrap_or("bestvideo+bestaudio/best");
-
-    let mut cmd = crate::tools::command(&yt_dlp_path);
-    cmd.args([
-        "--newline",
-        "--no-playlist",
-        "-f",
-        fmt,
-        "-o",
-        &output_path.to_string_lossy(),
-    ]);
-
-    if let Some(r) = referrer {
-        cmd.args(["--referer", r]);
-    }
-    if let Some(ua) = user_agent {
-        cmd.args(["--user-agent", ua]);
-    }
-    if let Some(c) = cookies {
-        cmd.args(["--add-header", &format!("Cookie:{c}")]);
-    }
-    if download_subtitles {
-        cmd.args(["--write-subs", "--sub-langs", "all", "--embed-subs"]);
-    }
-
     let ffmpeg =
         crate::tools::resolve(crate::tools::Tool::Ffmpeg, config.ffmpeg_path.as_deref()).await;
-    if ffmpeg.is_file() {
-        cmd.arg("--ffmpeg-location").arg(&ffmpeg);
-    }
+    let cookies = cookies_for_url(url, cookies);
 
-    if let Some(container) = target_container {
-        match container.to_lowercase().as_str() {
-            "mp3" | "m4a" | "opus" | "flac" => {
-                cmd.args(["-x", "--audio-format", container]);
-            }
-            "mp4" | "mkv" | "webm" => {
-                cmd.args(["--merge-output-format", container]);
-            }
-            _ => {}
-        }
-    }
+    let job = YtDlpJob {
+        bin: &yt_dlp_path,
+        url,
+        output_path,
+        fmt,
+        target_container,
+        referrer,
+        user_agent,
+        download_subtitles,
+        ffmpeg: ffmpeg.is_file().then_some(ffmpeg.as_path()),
+    };
 
-    cmd.arg(url)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow!("Échec du lancement de yt-dlp ({yt_dlp}): {e}"))?;
-
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow!("Impossible de lire la sortie de yt-dlp"))?;
-    let mut reader = BufReader::new(stdout).lines();
-
-    loop {
-        tokio::select! {
-            changed = cancel_rx.changed() => {
-                if changed.is_ok() && *cancel_rx.borrow() {
-                    let _ = child.kill().await;
-                    return Err(anyhow!("Téléchargement annulé ou mis en pause"));
+    let first = job
+        .run(cookies.as_deref(), &mut cancel_rx, &mut on_progress)
+        .await;
+    match first {
+        Ok(()) => Ok(()),
+        Err(RunError::Canceled) => Err(anyhow!("Téléchargement annulé ou mis en pause")),
+        Err(RunError::Other(e)) => Err(e),
+        // Les cookies du navigateur peuvent bloquer yt-dlp (ex. session connectée
+        // qui exige un défi JavaScript) : nouvel essai sans eux.
+        Err(RunError::Failed(msg)) if cookies.is_some() => {
+            match job.run(None, &mut cancel_rx, &mut on_progress).await {
+                Ok(()) => Ok(()),
+                Err(RunError::Canceled) => {
+                    Err(anyhow!("Téléchargement annulé ou mis en pause"))
                 }
-            }
-            line = reader.next_line() => {
-                match line? {
-                    Some(text) => {
-                        if let Some((dl, total, speed)) = parse_yt_dlp_progress(&text) {
-                            on_progress(dl, total, speed);
-                        }
-                    }
-                    None => break,
-                }
+                Err(RunError::Other(e)) => Err(e),
+                Err(RunError::Failed(msg2)) => Err(anyhow!(
+                    "yt-dlp a échoué : {msg2}\n(avec les cookies du navigateur : {msg})"
+                )),
             }
         }
+        Err(RunError::Failed(msg)) => Err(anyhow!("yt-dlp a échoué : {msg}")),
+    }
     }
 
-    let status = child.wait().await?;
-    if !status.success() {
-        return Err(anyhow!("yt-dlp a échoué avec le code {status}"));
-    }
-
-    Ok(())
-    }
 }
 
 fn parse_yt_dlp_progress(line: &str) -> Option<(u64, Option<u64>, u64)> {
@@ -580,5 +535,214 @@ mod curate_tests {
         let raw = vec![fmt("x", "mp4", None, true, true, None)];
         let out = curate_formats(&raw);
         assert!(out.iter().any(|f| f.has_video));
+    }
+}
+
+/// Cookies à transmettre à yt-dlp pour cette URL.
+///
+/// YouTube : jamais. Avec les cookies d'une session connectée, YouTube impose
+/// un défi JavaScript que yt-dlp ne résout pas sans runtime (deno) et ne
+/// renvoie plus que des miniatures (« Requested format is not available »).
+/// Les vidéos publiques se téléchargent très bien sans.
+pub fn cookies_for_url(url: &str, cookies: Option<&str>) -> Option<String> {
+    let cookies = cookies.map(str::trim).filter(|c| !c.is_empty())?;
+    if is_youtube_url(url) {
+        return None;
+    }
+    Some(cookies.to_string())
+}
+
+fn is_youtube_url(url: &str) -> bool {
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ["youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+#[cfg(not(target_os = "android"))]
+enum RunError {
+    Canceled,
+    Failed(String),
+    Other(anyhow::Error),
+}
+
+#[cfg(not(target_os = "android"))]
+struct YtDlpJob<'a> {
+    bin: &'a Path,
+    url: &'a str,
+    output_path: &'a Path,
+    fmt: &'a str,
+    target_container: Option<&'a str>,
+    referrer: Option<&'a str>,
+    user_agent: Option<&'a str>,
+    download_subtitles: bool,
+    ffmpeg: Option<&'a Path>,
+}
+
+#[cfg(not(target_os = "android"))]
+impl YtDlpJob<'_> {
+    async fn run<F>(
+        &self,
+        cookies: Option<&str>,
+        cancel_rx: &mut watch::Receiver<bool>,
+        on_progress: &mut F,
+    ) -> std::result::Result<(), RunError>
+    where
+        F: FnMut(u64, Option<u64>, u64) + Send,
+    {
+        let mut cmd = crate::tools::command(self.bin);
+        cmd.args(["--newline", "--no-playlist", "-f", self.fmt, "-o"])
+            .arg(self.output_path);
+        if let Some(r) = self.referrer {
+            cmd.args(["--referer", r]);
+        }
+        if let Some(ua) = self.user_agent {
+            cmd.args(["--user-agent", ua]);
+        }
+        if let Some(c) = cookies {
+            cmd.args(["--add-header", &format!("Cookie:{c}")]);
+        }
+        if self.download_subtitles {
+            cmd.args(["--write-subs", "--sub-langs", "all", "--embed-subs"]);
+        }
+        if let Some(ffmpeg) = self.ffmpeg {
+            cmd.arg("--ffmpeg-location").arg(ffmpeg);
+        }
+        if let Some(container) = self.target_container {
+            match container.to_lowercase().as_str() {
+                "mp3" | "m4a" | "opus" | "flac" => {
+                    cmd.args(["-x", "--audio-format", container]);
+                }
+                "mp4" | "mkv" | "webm" => {
+                    cmd.args(["--merge-output-format", container]);
+                }
+                _ => {}
+            }
+        }
+        cmd.arg(self.url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd.spawn().map_err(|e| {
+            RunError::Other(anyhow!(
+                "Échec du lancement de yt-dlp ({}): {e}",
+                self.bin.display()
+            ))
+        })?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| RunError::Other(anyhow!("Impossible de lire la sortie de yt-dlp")))?;
+        // stderr lu en parallèle (évite un blocage si le tampon se remplit)
+        // et conservé pour expliquer l'échec.
+        let stderr_task = child.stderr.take().map(|err| {
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                let mut kept: Vec<String> = Vec::new();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    let l = l.trim().to_string();
+                    if l.is_empty() {
+                        continue;
+                    }
+                    kept.push(l);
+                    if kept.len() > 40 {
+                        kept.remove(0);
+                    }
+                }
+                kept
+            })
+        });
+        let mut reader = BufReader::new(stdout).lines();
+
+        loop {
+            tokio::select! {
+                changed = cancel_rx.changed() => {
+                    if changed.is_ok() && *cancel_rx.borrow() {
+                        let _ = child.kill().await;
+                        return Err(RunError::Canceled);
+                    }
+                }
+                line = reader.next_line() => {
+                    match line.map_err(|e| RunError::Other(e.into()))? {
+                        Some(text) => {
+                            if let Some((dl, total, speed)) = parse_yt_dlp_progress(&text) {
+                                on_progress(dl, total, speed);
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        let status = child.wait().await.map_err(|e| RunError::Other(e.into()))?;
+        if status.success() {
+            return Ok(());
+        }
+        let stderr_lines = match stderr_task {
+            Some(t) => t.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        Err(RunError::Failed(explain_failure(&stderr_lines, &status.to_string())))
+    }
+}
+
+/// Résume l'échec de yt-dlp : la dernière ligne « ERROR: », sinon la dernière ligne.
+fn explain_failure(stderr_lines: &[String], status: &str) -> String {
+    stderr_lines
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("ERROR:"))
+        .or_else(|| stderr_lines.last())
+        .map(|l| l.trim_start_matches("ERROR:").trim().to_string())
+        .unwrap_or_else(|| format!("code de sortie {status}"))
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    use super::*;
+
+    #[test]
+    fn youtube_cookies_are_dropped() {
+        assert_eq!(cookies_for_url("https://www.youtube.com/watch?v=x", Some("a=b")), None);
+        assert_eq!(cookies_for_url("https://youtu.be/x", Some("a=b")), None);
+        assert_eq!(cookies_for_url("https://m.youtube.com/shorts/x", Some("a=b")), None);
+    }
+
+    #[test]
+    fn other_sites_keep_cookies() {
+        assert_eq!(
+            cookies_for_url("https://vimeo.com/1", Some("a=b")).as_deref(),
+            Some("a=b")
+        );
+        assert_eq!(cookies_for_url("https://notyoutube.com/x", Some("a=b")).as_deref(), Some("a=b"));
+        assert_eq!(cookies_for_url("https://vimeo.com/1", Some("  ")), None);
+    }
+
+    #[test]
+    fn failure_message_uses_error_line() {
+        let lines = vec![
+            "WARNING: something".to_string(),
+            "ERROR: [youtube] x: Requested format is not available".to_string(),
+        ];
+        assert_eq!(
+            explain_failure(&lines, "exit code: 1"),
+            "[youtube] x: Requested format is not available"
+        );
+        assert_eq!(explain_failure(&[], "exit code: 1"), "code de sortie exit code: 1");
     }
 }

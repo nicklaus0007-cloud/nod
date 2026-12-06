@@ -151,7 +151,7 @@ impl OpenDmEngine {
             target_container: req.target_container,
             referrer: req.referrer,
             user_agent: req.user_agent,
-            cookies: req.cookies,
+            cookies: streaming::cookies_for_url(&req.url, req.cookies.as_deref()),
             probe,
             created_at: Utc::now(),
         };
@@ -228,7 +228,7 @@ impl OpenDmEngine {
             sha256: None,
             referrer: req.referrer,
             user_agent: req.user_agent,
-            cookies: req.cookies,
+            cookies: streaming::cookies_for_url(&req.url, req.cookies.as_deref()),
             download_subtitles: req.download_subtitles,
             error: None,
             created_at: now,
