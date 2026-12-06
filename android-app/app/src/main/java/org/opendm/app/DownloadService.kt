@@ -211,7 +211,11 @@ class DownloadService : Service() {
                 it.progress = 100f
                 it.uris = uris; it.mimes = mimes
                 it.totalBytes = total
-                it.title = if (it.customName.isNotBlank()) it.customName else files.first().nameWithoutExtension
+                it.title = when {
+                    it.customName.isNotBlank() -> it.customName
+                    !Titles.looksLikeId(it.title) -> Titles.clean(it.title)
+                    else -> files.first().nameWithoutExtension
+                }
                 it.line = ""; it.stage = ""; it.speed = ""
             }
             tmp.deleteRecursively()
@@ -282,11 +286,13 @@ class DownloadService : Service() {
         fun pause(context: Context, id: String) = send(context, ACTION_PAUSE, id)
 
         private fun safeName(s: String): String =
-            s.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").replace(Regex("\\s+"), " ").trim().take(120)
+            s.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").replace(Regex("\\s+"), " ").trim().take(120).replace("%", "%%")
 
         fun buildRequest(item: DlItem, outDir: File, cookieFile: File?, turbo: Boolean): YoutubeDLRequest {
             val r = YoutubeDLRequest(item.url)
-            val name = if (item.customName.isNotBlank()) safeName(item.customName) else "%(title).80B"
+            // nom du fichier : nom choisi, sinon titre de la vidéo / de la page, sinon titre donné par le moteur
+            val known = if (item.customName.isNotBlank()) item.customName else Titles.clean(item.title)
+            val name = if (!item.playlist && !Titles.looksLikeId(known)) safeName(known).take(100) else "%(title).80B"
             r.addOption("-o", outDir.absolutePath + "/" + name + ".%(ext)s")
             r.addOption("--windows-filenames")
             r.addOption("--no-mtime")

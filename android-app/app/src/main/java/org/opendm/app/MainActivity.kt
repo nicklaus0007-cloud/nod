@@ -243,7 +243,7 @@ class MainActivity : AppCompatActivity() {
         val dlBtn = v.findViewById<LinearLayout>(R.id.btnSheetDownload)
         val dlText = v.findViewById<TextView>(R.id.btnSheetDownloadText)
         grid.layoutManager = GridLayoutManager(this, 3)
-        title.text = titleHint.ifBlank { target }
+        title.text = Titles.clean(titleHint).ifBlank { target }
         dlBtn.alpha = 0.4f
 
         var result: Probe.Result? = null
@@ -253,7 +253,8 @@ class MainActivity : AppCompatActivity() {
         fun fill(r: Probe.Result) {
             result = r
             loading.visibility = View.GONE
-            if (r.title.isNotBlank() && customName.isBlank()) title.text = r.title
+            val best = Titles.best(r.title, titleHint)
+            if (best.isNotBlank() && customName.isBlank()) title.text = best
             if (r.thumb.isNotBlank()) Thumbs.load(thumb, r.thumb) { Thumbs.url(r.thumb) }
             val d = fmtDuration(r.duration)
             dur.text = d
@@ -310,7 +311,7 @@ class MainActivity : AppCompatActivity() {
             val opt = if (a != null) r.opts[a.selected] else Probe.Opt("", 0, "best", target)
             enqueue(
                 DlItem(
-                    url = opt.target, title = customName.ifBlank { r.title.ifBlank { titleHint } }, mode = opt.mode,
+                    url = opt.target, title = customName.ifBlank { Titles.best(r.title, titleHint) }, mode = opt.mode,
                     referer = referer, userAgent = ua, cookies = cookies,
                     thumb = r.thumb, duration = r.duration, customName = customName,
                 )

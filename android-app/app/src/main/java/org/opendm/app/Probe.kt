@@ -51,7 +51,7 @@ object Probe {
             val info = YoutubeDL.getInstance().getInfo(baseRequest(app, target, referer, ua, cookies))
             val opts = optionsFrom(info, target)
             if (opts.isNotEmpty()) {
-                return Result(info.title ?: titleHint, info.thumbnail ?: "", info.duration, opts, null)
+                return Result(Titles.best(info.title, titleHint), info.thumbnail ?: "", info.duration, opts, null)
             }
         } catch (e: Throwable) {
             error = DownloadService.friendlyError(e.message ?: "Erreur inconnue")
@@ -74,7 +74,7 @@ object Probe {
         }
         if (opts.isNotEmpty()) {
             opts.add(Opt("MP3", 0, "audio", opts.first().target))
-            return Result(titleHint, "", 0, opts.distinctBy { o -> o.label + o.target }, null)
+            return Result(Titles.clean(titleHint), "", 0, opts.distinctBy { o -> o.label + o.target }, null)
         }
         return Result(titleHint, "", 0, emptyList(), error ?: "Aucune vidéo trouvée sur cette page")
     }
