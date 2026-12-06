@@ -623,7 +623,12 @@ impl YtDlpJob<'_> {
         F: FnMut(u64, Option<u64>, u64) + Send,
     {
         let mut cmd = crate::tools::command(self.bin);
-        cmd.args(["--newline", "--no-playlist", "-f", self.fmt, "-o"])
+        // Sortie forcée en UTF-8 (sinon : page de code de la console Windows).
+        cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
+        cmd.args(["--newline", "--no-playlist", "--encoding", "utf-8"]);
+        // HLS / DASH : plusieurs morceaux en parallèle au lieu d'un par un.
+        cmd.args(["--concurrent-fragments", "16"]);
+        cmd.args(["-f", self.fmt, "-o"])
             .arg(self.output_path);
         if let Some(r) = self.referrer {
             cmd.args(["--referer", r]);
@@ -674,10 +679,11 @@ impl YtDlpJob<'_> {
         // et conservé pour expliquer l'échec.
         let stderr_task = child.stderr.take().map(|err| {
             tokio::spawn(async move {
-                let mut lines = BufReader::new(err).lines();
+                let mut lines = BufReader::new(err).split(b'
+');
                 let mut kept: Vec<String> = Vec::new();
-                while let Ok(Some(l)) = lines.next_line().await {
-                    let l = l.trim().to_string();
+                while let Ok(Some(raw)) = lines.next_segment().await {
+                    let l = String::from_utf8_lossy(&raw).trim().to_string();
                     if l.is_empty() {
                         continue;
                     }
@@ -689,7 +695,9 @@ impl YtDlpJob<'_> {
                 kept
             })
         });
-        let mut reader = BufReader::new(stdout).lines();
+        // Lecture en octets : un caractère non UTF-8 ne doit jamais interrompre le téléchargement.
+        let mut reader = BufReader::new(stdout).split(b'
+');
 
         loop {
             tokio::select! {
@@ -699,10 +707,11 @@ impl YtDlpJob<'_> {
                         return Err(RunError::Canceled);
                     }
                 }
-                line = reader.next_line() => {
+                line = reader.next_segment() => {
                     match line.map_err(|e| RunError::Other(e.into()))? {
-                        Some(text) => {
-                            if let Some((dl, total, speed)) = parse_yt_dlp_progress(&text) {
+                        Some(raw) => {
+                            let text = String::from_utf8_lossy(&raw);
+                            if let Some((dl, total, speed)) = parse_yt_dlp_progress(text.trim()) {
                                 on_progress(dl, total, speed);
                             }
                         }
