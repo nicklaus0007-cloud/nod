@@ -137,6 +137,17 @@ impl OpenDmEngine {
         detector::probe_url(&self.client, url, &cfg).await
     }
 
+    /// Analyse avec le Referer / User-Agent du navigateur.
+    pub async fn probe_with(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> Result<ProbeResult> {
+        let cfg = self.config.read().await.clone();
+        detector::probe_url_with(&self.client, url, &cfg, referer, user_agent).await
+    }
+
     /// Queues an intercepted URL from the browser extension so the UI opens Step 2 ("Info sur fichier téléchargé").
     pub async fn enqueue_pending_intercept(
         &self,

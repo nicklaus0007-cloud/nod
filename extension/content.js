@@ -32,12 +32,17 @@
   const probeCache = new Map(); // url -> { promise, result }
   let lastPrefetchUrl = null;
 
-  function requestProbe(url) {
+  function requestProbe(url, referrer) {
     let entry = probeCache.get(url);
     if (entry) return entry;
     entry = { result: null, promise: null };
     entry.promise = new Promise((resolve) =>
-      ext.runtime.sendMessage({ type: "PROBE_MEDIA", url }, (resp) => {
+      ext.runtime.sendMessage({
+        type: "PROBE_MEDIA",
+        url,
+        referrer: referrer || undefined,
+        user_agent: navigator.userAgent,
+      }, (resp) => {
         entry.result = resp || { ok: false };
         if (!entry.result.ok) {
           // Échec : on retentera au prochain clic.
@@ -319,10 +324,10 @@
 
   function streamLabel(url) {
     const path = url.toLowerCase().split("?")[0];
-    if (path.includes(".m3u8")) return "Flux HLS (.m3u8)";
-    if (path.includes(".mpd")) return "Flux DASH (.mpd)";
+    if (path.includes(".m3u8")) return "Flux HLS";
+    if (path.includes(".mpd")) return "Flux DASH";
     const ext = path.match(/\.(mp4|m4v|mkv|mov|webm|m4a|mp3|aac|ogg|opus|flac|wav)$/)?.[1];
-    return ext ? `Fichier .${ext}` : "Flux lu par le lecteur";
+    return ext ? `Fichier .${ext}` : "Flux du lecteur";
   }
 
   // Adresse directe lue par le <video>/<audio> (hors blob: des lecteurs MSE).
@@ -331,62 +336,103 @@
     return /^https?:/i.test(src) ? src : null;
   }
 
-  // probeState : "pending" (analyse en cours), "ok" (yt-dlp connaît la page), "none" (page non prise en charge).
-  function renderMenu(targetUrl, formats, sniffed, probeState) {
+  const isManifest = (u) => /\.(m3u8|mpd)(\?|$)/i.test(u) || /\.(m3u8|mpd)/i.test(u.split("?")[0]);
+
+  // Un lecteur HLS charge d'abord la liste « maître » puis une liste par qualité :
+  // on ne garde que la première chargée (la maître), yt-dlp en tirera les qualités.
+  // Les fichiers directs sont dédoublonnés par chemin (jetons différents).
+  function pickStreams(sniffed) {
+    const direct = playerSource();
+    const list = [...(sniffed || [])].reverse(); // du plus ancien au plus récent
+    const manifest = list.find(isManifest) || null;
+    const files = [];
+    const seen = new Set();
+    for (const u of [direct, ...list]) {
+      if (!u || isManifest(u)) continue;
+      const key = u.split("?")[0];
+      if (seen.has(key)) continue;
+      seen.add(key);
+      files.push(u);
+    }
+    return { manifest, files: files.slice(0, 3), direct };
+  }
+
+  function addTitle(text) {
+    if (!text) return;
+    const el = document.createElement("div");
+    el.className = "opendm-item";
+    el.style.cssText = "opacity:.8;cursor:default;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:320px;";
+    el.textContent = `🎬 ${text}`;
+    el.title = text;
+    menuEl.appendChild(el);
+  }
+
+  function addNote(text) {
+    const el = document.createElement("div");
+    el.className = "opendm-item";
+    el.style.cssText = "opacity:.7;cursor:default;";
+    el.textContent = text;
+    menuEl.appendChild(el);
+  }
+
+  const streamDownload = (url, extra) =>
+    triggerDownload({
+      url,
+      referrer: window.location.href, // page du lecteur : exigée par le serveur vidéo
+      useTabTitle: true,
+      ...extra,
+    });
+
+  // ctx : { pageFormats, pageState, sniffed, title, manifestProbe }
+  //  pageState / manifestProbe.state : "pending" | "ok" | "none"
+  function renderMenu(targetUrl, ctx) {
     if (!menuEl) return;
     menuEl.innerHTML = "";
-
-    // Flux réellement lus par la page : ce sont eux qu'il faut télécharger quand le site
-    // n'est pas pris en charge par yt-dlp (lecteurs intégrés, hébergeurs vidéo…).
-    // Le Referer est la page du lecteur, que le serveur vidéo exige souvent.
-    const direct = playerSource();
-    const streams = [];
-    if (direct) streams.push(direct);
-    for (const u of sniffed || []) if (!streams.includes(u)) streams.push(u);
-    const streamItems = streams.slice(0, 6);
     const isAudio = activeKind !== "video";
 
-    const addStreams = () => {
-      for (const streamUrl of streamItems) {
-        const label = streamUrl === direct
-          ? `${isAudio ? "Audio" : "MP4"} • ${isAudio ? "son" : "vidéo"} du lecteur`
-          : `▶ ${streamLabel(streamUrl)}`;
-        addItem(
-          label,
-          () =>
-            triggerDownload({
-              url: streamUrl,
-              target_container: streamUrl.toLowerCase().includes(".m3u8") ||
-                streamUrl.toLowerCase().includes(".mpd")
-                ? (isAudio ? "m4a" : "mp4")
-                : undefined,
-              referrer: window.location.href,
-            }),
-          streamUrl
-        );
-      }
-    };
-
-    if (probeState === "ok" && formats.length) {
-      for (const fmt of formats) {
+    // 1. Page connue de yt-dlp (YouTube, etc.) : qualités exactes.
+    if (ctx.pageState === "ok" && ctx.pageFormats.length) {
+      for (const fmt of ctx.pageFormats) {
         addItem(fmt.label, () =>
-          triggerDownload({
-            url: targetUrl,
-            format_id: fmt.format_id,
-            target_container: fmt.ext,
-          })
+          triggerDownload({ url: targetUrl, format_id: fmt.format_id, target_container: fmt.ext })
         );
       }
-      addStreams();
       return;
     }
 
-    if (streamItems.length) {
-      // Flux détectés : proposés en premier ; les qualités génériques ne sont montrées
-      // que tant que l'analyse n'a pas dit que la page n'est pas prise en charge.
-      addStreams();
-      if (probeState === "pending") {
-        for (const fmt of formats) {
+    const { manifest, files, direct } = pickStreams(ctx.sniffed);
+    const hasStreams = Boolean(manifest || files.length);
+
+    if (hasStreams) {
+      addTitle(ctx.title);
+      // 2. Flux HLS / DASH : une entrée par qualité (analysée par yt-dlp).
+      if (manifest) {
+        const mp = ctx.manifestProbe || { state: "pending", formats: [] };
+        if (mp.state === "ok" && mp.formats.length) {
+          for (const fmt of mp.formats) {
+            addItem(fmt.label, () =>
+              streamDownload(manifest, { format_id: fmt.format_id, target_container: fmt.ext })
+            , manifest);
+          }
+        } else {
+          addItem(
+            `${isAudio ? "Audio" : "MP4"} • meilleure qualité${mp.state === "pending" ? " (analyse des qualités…)" : ""}`,
+            () => streamDownload(manifest, { target_container: isAudio ? "m4a" : "mp4" }),
+            manifest
+          );
+        }
+      }
+      // 3. Fichiers directs lus par le lecteur.
+      for (const u of files) {
+        const label = u === direct
+          ? `${isAudio ? "Audio" : "MP4"} • ${isAudio ? "son" : "vidéo"} du lecteur`
+          : `▶ ${streamLabel(u)}`;
+        addItem(label, () => streamDownload(u, {}), u);
+      }
+      // Qualités génériques de la page seulement tant que l'analyse de la page n'a pas
+      // conclu qu'elle n'est pas prise en charge.
+      if (ctx.pageState === "pending" && !manifest) {
+        for (const fmt of ctx.pageFormats) {
           addItem(fmt.label, () =>
             triggerDownload({ url: targetUrl, format_id: fmt.format_id, target_container: fmt.ext })
           );
@@ -395,17 +441,12 @@
       return;
     }
 
-    if (probeState === "none") {
-      const note = document.createElement("div");
-      note.className = "opendm-item";
-      note.style.opacity = "0.75";
-      note.style.cursor = "default";
-      note.textContent = "Lancez la lecture : le flux apparaîtra ici.";
-      menuEl.appendChild(note);
+    if (ctx.pageState === "none") {
+      addNote("Lancez la lecture : la vidéo apparaîtra ici.");
       return;
     }
 
-    for (const fmt of formats) {
+    for (const fmt of ctx.pageFormats) {
       addItem(fmt.label, () =>
         triggerDownload({ url: targetUrl, format_id: fmt.format_id, target_container: fmt.ext })
       );
@@ -415,38 +456,57 @@
   async function populateFormats() {
     if (!menuEl) return;
     const targetUrl = window.location.href;
-    const entry = requestProbe(targetUrl);
+    const pageEntry = requestProbe(targetUrl);
 
-    let sniffed = [];
-    const mediaPromise = new Promise((resolve) =>
-      ext.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, resolve)
-    ).then((resp) => {
-      sniffed = resp?.media || [];
-    });
-
-    // yt-dlp connaît la page seulement si l'analyse renvoie un flux avec des qualités.
+    // yt-dlp connaît l'adresse seulement si l'analyse renvoie un flux avec des qualités.
     const exactFormats = (r) =>
       r?.ok && r.probe?.content_type === "streaming_video" ? r.probe?.formats || [] : [];
-    const stateOf = (r) => (exactFormats(r).length ? "ok" : "none");
+    const stateOf = (r) => (r ? (exactFormats(r).length ? "ok" : "none") : "pending");
 
-    if (entry.result) {
-      // Analyse déjà prête : affichage immédiat de la liste exacte.
-      await mediaPromise;
-      const fmts = exactFormats(entry.result);
-      renderMenu(targetUrl, fmts, sniffed, stateOf(entry.result));
-      return;
-    }
+    const ctx = {
+      pageFormats: pageEntry.result ? exactFormats(pageEntry.result) : QUICK_FORMATS,
+      pageState: stateOf(pageEntry.result),
+      sniffed: [],
+      title: "",
+      manifestProbe: null,
+    };
+    const stillOpen = () => menuOpen && window.location.href === targetUrl;
+    const render = () => stillOpen() && renderMenu(targetUrl, ctx);
+    render();
 
-    // Pas encore prête : menu immédiat, corrigé dès que l'analyse arrive.
-    renderMenu(targetUrl, QUICK_FORMATS, sniffed, "pending");
-    await mediaPromise;
-    if (menuOpen && window.location.href === targetUrl) {
-      renderMenu(targetUrl, QUICK_FORMATS, sniffed, "pending");
+    const media = await new Promise((resolve) =>
+      ext.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, (r) => {
+        void ext.runtime.lastError;
+        resolve(r || {});
+      })
+    );
+    ctx.sniffed = media.media || [];
+    ctx.title = media.title || "";
+
+    // Liste maître HLS / DASH : analysée avec le Referer du lecteur pour en tirer les qualités.
+    const { manifest } = pickStreams(ctx.sniffed);
+    let manifestPromise = null;
+    if (manifest) {
+      const mEntry = requestProbe(manifest, targetUrl);
+      const toState = (r) => ({ state: stateOf(r), formats: exactFormats(r) });
+      ctx.manifestProbe = mEntry.result ? toState(mEntry.result) : { state: "pending", formats: [] };
+      if (!mEntry.result) {
+        manifestPromise = mEntry.promise.then((r) => {
+          ctx.manifestProbe = toState(r);
+          render();
+        });
+      }
     }
-    const result = await entry.promise;
-    if (menuOpen && window.location.href === targetUrl) {
-      renderMenu(targetUrl, exactFormats(result), sniffed, stateOf(result));
-    }
+    render();
+
+    const pagePromise = pageEntry.result
+      ? null
+      : pageEntry.promise.then((r) => {
+          ctx.pageFormats = exactFormats(r);
+          ctx.pageState = stateOf(r);
+          render();
+        });
+    await Promise.all([manifestPromise, pagePromise]);
   }
 
   function triggerDownload(payload) {
@@ -489,6 +549,14 @@
     return null;
   }
 
+  function prefetchManifest() {
+    ext.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, (r) => {
+      void ext.runtime.lastError;
+      const { manifest } = pickStreams(r?.media || []);
+      if (manifest) requestProbe(manifest, window.location.href);
+    });
+  }
+
   // Annonce le média de ce cadre au service d'arrière-plan, qui désigne le seul cadre
   // autorisé à afficher la barre.
   function reportCandidate(force) {
@@ -500,7 +568,10 @@
       ext.runtime.sendMessage({ type: "MEDIA_CANDIDATE", area }, (resp) => {
         void ext.runtime.lastError;
         const show = Boolean(resp?.show);
+        const sniffedBefore = tabSniffed;
         tabSniffed = resp?.sniffed || 0;
+        // Nouveau flux repéré : analyse de ses qualités en avance, pour un menu instantané.
+        if (show && tabSniffed && tabSniffed !== sniffedBefore) prefetchManifest();
         if (show !== elected) {
           elected = show;
           positionBar();

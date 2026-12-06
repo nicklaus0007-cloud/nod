@@ -11,9 +11,20 @@ use tokio::sync::watch;
 /// On Desktop: uses `yt-dlp -J`.
 /// On Android: delegates to the embedded Kotlin `youtubedl-android` + `ffmpeg` bridge on 127.0.0.1:45679.
 pub async fn probe_stream(url: &str, config: &OpenDmConfig) -> Result<ProbeResult> {
+    probe_stream_with(url, config, None, None).await
+}
+
+/// Analyse yt-dlp avec le Referer / User-Agent du navigateur (flux HLS de lecteurs
+/// intégrés : le serveur refuse la liste de lecture sans la page d'origine).
+pub async fn probe_stream_with(
+    url: &str,
+    config: &OpenDmConfig,
+    referer: Option<&str>,
+    user_agent: Option<&str>,
+) -> Result<ProbeResult> {
     #[cfg(target_os = "android")]
     {
-        let _ = config;
+        let _ = (config, referer, user_agent);
         let client = reqwest::Client::new();
         let resp = client
             .post("http://127.0.0.1:45679/probe")
@@ -33,8 +44,16 @@ pub async fn probe_stream(url: &str, config: &OpenDmConfig) -> Result<ProbeResul
         let yt_dlp_path =
             crate::tools::resolve(crate::tools::Tool::YtDlp, config.yt_dlp_path.as_deref()).await;
 
-        let output = crate::tools::command(&yt_dlp_path)
-            .args(["-J", "--no-playlist", "--no-warnings", url])
+        let mut cmd = crate::tools::command(&yt_dlp_path);
+        cmd.args(["-J", "--no-playlist", "--no-warnings"]);
+        if let Some(r) = referer.filter(|r| !r.is_empty()) {
+            cmd.args(["--referer", r]);
+        }
+        if let Some(ua) = user_agent.filter(|u| !u.is_empty()) {
+            cmd.args(["--user-agent", ua]);
+        }
+        let output = cmd
+            .arg(url)
             .output()
             .await
             .map_err(|e| anyhow!("Impossible de lancer yt-dlp ({}): {e}", yt_dlp_path.display()))?;

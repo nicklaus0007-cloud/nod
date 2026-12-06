@@ -11,6 +11,10 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize)]
 pub struct ProbeBody {
     pub url: String,
+    #[serde(default)]
+    pub referrer: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,7 +80,7 @@ async fn probe_url(
     Json(body): Json<ProbeBody>,
 ) -> Result<Json<crate::models::ProbeResult>, (StatusCode, String)> {
     engine
-        .probe(&body.url)
+        .probe_with(&body.url, body.referrer.as_deref(), body.user_agent.as_deref())
         .await
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))

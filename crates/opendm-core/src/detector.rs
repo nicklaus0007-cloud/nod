@@ -135,7 +135,7 @@ pub async fn probe_url_with(
                 ..cached
             });
         }
-        if let Ok(mut stream_probe) = streaming::probe_stream(url_str, config).await {
+        if let Ok(mut stream_probe) = streaming::probe_stream_with(url_str, config, referer, user_agent).await {
             stream_probe.content_type = ContentType::StreamingVideo;
             probe_cache_put(key, stream_probe.clone());
             return Ok(stream_probe);
@@ -182,7 +182,7 @@ pub async fn probe_url_with(
             || mime == "application/x-mpegurl"
             || mime == "application/dash+xml"
         {
-            if let Ok(stream_probe) = streaming::probe_stream(url_str, config).await {
+            if let Ok(stream_probe) = streaming::probe_stream_with(url_str, config, referer, user_agent).await {
                 return Ok(stream_probe);
             }
         }

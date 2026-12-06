@@ -190,7 +190,10 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "GET_TAB_MEDIA") {
     const tabId = msg.tabId ?? sender?.tab?.id;
-    sendResponse({ media: tabId != null ? detectedMediaByTab.get(tabId) || [] : [] });
+    sendResponse({
+      media: tabId != null ? detectedMediaByTab.get(tabId) || [] : [],
+      title: cleanTitle(sender?.tab?.title || ""),
+    });
     return true;
   }
 
@@ -202,16 +205,22 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "PROBE_MEDIA") {
-    probeUrl(msg.url)
+    probeUrl(msg.url, msg.referrer, msg.user_agent)
       .then((probe) => sendResponse({ ok: true, probe }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
 
   if (msg.type === "SEND_TO_OPENDM") {
+    // Flux de lecteur (adresse technique) : le fichier prend le titre de l'onglet.
+    let filename = msg.filename;
+    if (!filename && msg.useTabTitle) {
+      const title = cleanTitle(sender?.tab?.title || "");
+      if (title) filename = `${title}.${msg.target_container || "mp4"}`;
+    }
     sendToOpenDm({
       url: msg.url,
-      filename: msg.filename,
+      filename,
       format_id: msg.format_id,
       target_container: msg.target_container,
       referrer: msg.referrer || sender?.tab?.url,
@@ -268,11 +277,11 @@ async function isOpenDmOnline() {
   }
 }
 
-async function probeUrl(url) {
+async function probeUrl(url, referrer, user_agent) {
   const res = await fetch(`${OPENDM_URL}/api/probe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, referrer, user_agent }),
   });
   if (!res.ok) {
     throw new Error(`OpenDM probe HTTP ${res.status}`);
@@ -304,4 +313,22 @@ async function sendToOpenDm(payload) {
     throw new Error(`OpenDM HTTP ${res.status}`);
   }
   return res.json();
+}
+
+// Titre d'onglet → nom de fichier : sans le nom du site, sans caractères interdits.
+function cleanTitle(raw) {
+  let t = String(raw || "").replace(/\s+/g, " ").trim();
+  // « Film - Site » / « Film | Site » : on retire le court suffixe du site.
+  for (const sep of [" | ", " – ", " — ", " - "]) {
+    const i = t.lastIndexOf(sep);
+    if (i > 0 && t.length - i - sep.length <= 25) t = t.slice(0, i).trim();
+  }
+  t = t
+    .replace(/^(regarder|voir|watch)\s+/i, "")
+    .replace(/\s+(en )?streaming.*$/i, "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/[. ]+$/, "")
+    .trim();
+  return t.slice(0, 150);
 }
