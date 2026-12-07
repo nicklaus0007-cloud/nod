@@ -192,6 +192,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [task, setTask] = useState<DownloadTask | null>(null);
+  const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const userEditedPath = useRef(false);
 
   // Thème identique à la fenêtre principale.
@@ -292,6 +293,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         referrer: intercept.referrer ?? undefined,
         user_agent: intercept.user_agent ?? undefined,
         cookies: intercept.cookies ?? undefined,
+        page_url: intercept.page_url ?? undefined,
         start_paused: later,
       });
       api.forgetIntercept(interceptId).catch(() => {});
@@ -315,7 +317,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
 
   // Suivi de la tâche pendant la progression.
   useEffect(() => {
-    if (!task || (phase !== "progress" && phase !== "complete")) return;
+    if (!task || (phase !== "progress" && phase !== "complete" && phase !== "failed")) return;
     let alive = true;
     const poll = async () => {
       try {
@@ -323,6 +325,14 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         const t = list.find((x) => x.id === task.id);
         if (!alive || !t) return;
         setTask(t);
+        if (phase === "failed") {
+          // Lien rafraîchi (automatiquement ou par l'extension) : retour à la progression.
+          if (t.stage !== "failed" && t.stage !== "canceled") {
+            setError(null);
+            setPhase(t.stage === "completed" ? "complete" : "progress");
+          }
+          return;
+        }
         if (phase === "progress") {
           if (t.stage === "completed") setPhase("complete");
           else if (t.stage === "failed" || t.stage === "canceled") {
@@ -362,7 +372,32 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         <div className="error-box" style={{ maxHeight: 110, overflow: "auto" }}>
           {error}
         </div>
+        {task?.needs_refresh && (
+          <div style={{ ...S.muted, lineHeight: 1.45 }}>
+            {refreshNote ||
+              "Le lien a expiré. OpenDM rouvre la page d'origine : relancez-y la lecture de la vidéo, le téléchargement reprendra tout seul."}
+          </div>
+        )}
         <div style={S.buttons}>
+          {task?.needs_refresh && (
+            <button
+              className="btn"
+              onClick={async () => {
+                try {
+                  const r = await api.refreshLink(task.id);
+                  setRefreshNote(
+                    r === "opened"
+                      ? "Page d'origine ouverte dans le navigateur : relancez-y la lecture, le téléchargement reprendra tout seul."
+                      : "Nouvel essai en cours…"
+                  );
+                } catch (e) {
+                  setRefreshNote(String(e));
+                }
+              }}
+            >
+              Rafraîchir le lien
+            </button>
+          )}
           {task && (
             <button
               className="btn"

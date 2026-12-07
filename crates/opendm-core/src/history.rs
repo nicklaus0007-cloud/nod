@@ -128,6 +128,8 @@ mod tests {
             error: None,
             created_at: now,
             updated_at: now,
+            page_url: None,
+            needs_refresh: false,
         };
 
         store.upsert(&task).unwrap();

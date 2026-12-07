@@ -82,6 +82,9 @@ export interface DownloadTask {
   cookies?: string | null;
   download_subtitles?: boolean;
   error?: string | null;
+  /** Lien expiré : un nouveau lien est attendu depuis la page d'origine. */
+  needs_refresh?: boolean;
+  page_url?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -96,6 +99,7 @@ export interface StartDownloadRequest {
   referrer?: string;
   user_agent?: string;
   cookies?: string;
+  page_url?: string;
   download_subtitles?: boolean;
   scheduled_at?: string | null;
   start_paused?: boolean;
@@ -134,6 +138,7 @@ export interface PendingIntercept {
   referrer?: string | null;
   user_agent?: string | null;
   cookies?: string | null;
+  page_url?: string | null;
   probe: ProbeResult;
   created_at: string;
 }

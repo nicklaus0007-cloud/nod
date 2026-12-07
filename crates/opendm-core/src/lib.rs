@@ -12,7 +12,7 @@ pub mod tools;
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use history::HistoryStore;
-use models::{
+use models::{RefreshRequest, 
     ContentType, DownloadStage, DownloadTask, OpenDmConfig, PendingIntercept, ProbeResult,
     StartDownloadRequest, ToolStatus,
 };
@@ -174,6 +174,7 @@ impl OpenDmEngine {
             cookies,
             probe,
             created_at: Utc::now(),
+            page_url: req.page_url,
         };
         self.pending_intercepts.write().await.push_back(item.clone());
         Ok(item)
@@ -263,6 +264,8 @@ impl OpenDmEngine {
             error: None,
             created_at: now,
             updated_at: now,
+            page_url: req.page_url.clone(),
+            needs_refresh: false,
         };
 
         self.tasks.write().await.insert(id, task.clone());
@@ -359,6 +362,21 @@ impl OpenDmEngine {
                         self.set_stage(id, DownloadStage::PostProcessing).await;
                         match postprocess::finalize_download(&part_paths, &output_path).await {
                             Ok(final_size) => {
+                                // Petit fichier texte à la place du média : le serveur a renvoyé
+                                // un message d'erreur (lien expiré, « error_wrong_ip »…).
+                                if let Some(text) =
+                                    error_body_instead_of_file(&output_path, final_size).await
+                                {
+                                    let _ = tokio::fs::remove_file(&output_path).await;
+                                    self.fail_task(
+                                        id,
+                                        format!(
+                                            "Lien expiré ou refusé par le serveur (réponse « {text} »)."
+                                        ),
+                                    )
+                                    .await;
+                                    return;
+                                }
                                 let sha = postprocess::compute_sha256(&output_path).await.ok();
                                 self.complete_task(id, final_size, sha).await;
                             }
@@ -475,6 +493,42 @@ impl OpenDmEngine {
             .ok_or_else(|| anyhow!("Tâche introuvable après reprise"))
     }
 
+    /// Téléchargements en échec qui attendent un nouveau lien (sans les cookies).
+    pub async fn refresh_wanted(&self) -> Vec<DownloadTask> {
+        self.tasks
+            .read()
+            .await
+            .values()
+            .filter(|t| t.needs_refresh && t.stage == DownloadStage::Failed)
+            .cloned()
+            .map(|mut t| {
+                t.cookies = None;
+                t
+            })
+            .collect()
+    }
+
+    /// Remplace le lien expiré par celui que l'extension vient de capturer, puis reprend.
+    pub async fn refresh_task(&self, id: Uuid, req: RefreshRequest) -> Result<DownloadTask> {
+        {
+            let mut tasks = self.tasks.write().await;
+            let t = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
+            t.cookies = streaming::cookies_for_url(&req.url, req.cookies.as_deref());
+            t.url = req.url;
+            if req.referrer.is_some() {
+                t.referrer = req.referrer;
+            }
+            if req.user_agent.is_some() {
+                t.user_agent = req.user_agent;
+            }
+            t.needs_refresh = false;
+            t.error = None;
+            t.updated_at = Utc::now();
+            let _ = self.history.upsert(t);
+        }
+        self.resume_task(id).await
+    }
+
     pub async fn remove_task(&self, id: Uuid) -> Result<()> {
         if let Some(tx) = self.cancel_tokens.write().await.remove(&id) {
             let _ = tx.send(true);
@@ -554,6 +608,7 @@ impl OpenDmEngine {
 
     async fn fail_task(&self, id: Uuid, msg: String) {
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
+            t.needs_refresh = is_link_error(&msg);
             t.stage = DownloadStage::Failed;
             t.speed_bps = 0;
             t.eta_seconds = None;
@@ -563,6 +618,42 @@ impl OpenDmEngine {
         }
         self.cancel_tokens.write().await.remove(&id);
     }
+}
+
+/// L'erreur vient-elle d'un lien expiré / refusé (à rafraîchir depuis la page d'origine) ?
+pub fn is_link_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    [
+        "403", "401", "410", "forbidden", "unauthorized", "expir", "wrong_ip", "lien expiré",
+        "http error 404", "http 404", "(http 404)",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
+}
+
+/// Si le fichier téléchargé est en réalité un court message texte du serveur
+/// (« error_wrong_ip », page HTML d'erreur…), renvoie ce message.
+async fn error_body_instead_of_file(path: &std::path::Path, size: u64) -> Option<String> {
+    if size == 0 || size > 4096 {
+        return None;
+    }
+    let bytes = tokio::fs::read(path).await.ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let printable = text
+        .chars()
+        .all(|c| !c.is_control() || c == '\n' || c == '\r' || c == '\t');
+    if !printable {
+        return None;
+    }
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(80)
+        .collect::<String>();
+    Some(if first.is_empty() { "vide".into() } else { first })
 }
 
 fn adjust_extension_if_needed(filename: &str, target_container: Option<&str>) -> String {
@@ -575,5 +666,18 @@ fn adjust_extension_if_needed(filename: &str, target_container: Option<&str>) ->
             format!("{stem}.{ext}")
         }
         _ => filename.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod link_error_tests {
+    use super::is_link_error;
+
+    #[test]
+    fn detects_expired_links() {
+        assert!(is_link_error("Lien expiré ou refusé par le serveur (réponse « error_wrong_ip »)."));
+        assert!(is_link_error("Le serveur refuse le téléchargement (HTTP 403)."));
+        assert!(is_link_error("yt-dlp a échoué : HTTP Error 403: Forbidden"));
+        assert!(!is_link_error("yt-dlp a échoué : Requested format is not available"));
     }
 }

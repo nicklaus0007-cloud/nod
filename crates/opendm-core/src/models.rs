@@ -103,6 +103,13 @@ pub struct DownloadTask {
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Page du navigateur d'où vient le téléchargement (onglet), pour la rouvrir
+    /// quand le lien a expiré.
+    #[serde(default)]
+    pub page_url: Option<String>,
+    /// Le lien a expiré ou a été refusé : il faut un nouveau lien (page d'origine).
+    #[serde(default)]
+    pub needs_refresh: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +129,21 @@ pub struct StartDownloadRequest {
     /// « Télécharger plus tard » : la tâche est créée en pause.
     #[serde(default)]
     pub start_paused: bool,
+    /// Page du navigateur d'où vient le téléchargement.
+    #[serde(default)]
+    pub page_url: Option<String>,
+}
+
+/// Nouveau lien fourni par l'extension pour un téléchargement dont le lien a expiré.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshRequest {
+    pub url: String,
+    #[serde(default)]
+    pub referrer: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub cookies: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,4 +188,6 @@ pub struct PendingIntercept {
     pub cookies: Option<String>,
     pub probe: ProbeResult,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub page_url: Option<String>,
 }

@@ -52,7 +52,7 @@ ext.contextMenus.onClicked.addListener((info, tab) => {
 // Repère les flux audio / vidéo lus par la page (HLS .m3u8, DASH .mpd, fichiers directs).
 // Beaucoup de lecteurs servent la vidéo depuis une adresse sans extension
 // (jeton, CDN) : on se fie aussi au type de requête et au Content-Type.
-function rememberMedia(tabId, url) {
+function rememberMedia(tabId, url, details) {
   if (tabId < 0 || !/^https?:/i.test(url)) return;
   const path = url.toLowerCase().split("?")[0];
   // Morceaux d'un flux déjà repéré par son manifeste : inutiles seuls.
@@ -62,6 +62,63 @@ function rememberMedia(tabId, url) {
   list.unshift(url);
   if (list.length > 15) list.pop();
   detectedMediaByTab.set(tabId, list);
+  maybeRefreshExpired(tabId, url, details).catch(() => {});
+}
+
+// --- Rafraîchissement des liens expirés (comme IDM) ---
+// OpenDM rouvre la page d'origine d'un téléchargement dont le lien a expiré ;
+// dès que cette page relit la vidéo, on lui transmet le nouveau lien.
+let wantedCache = { at: 0, list: [] };
+const recentlyRefreshed = new Map(); // taskId -> horodatage
+
+async function getRefreshWanted() {
+  if (Date.now() - wantedCache.at < 3000) return wantedCache.list;
+  try {
+    const res = await fetch(`${OPENDM_URL}/api/refresh/wanted`);
+    wantedCache = { at: Date.now(), list: res.ok ? await res.json() : [] };
+  } catch {
+    wantedCache = { at: Date.now(), list: [] };
+  }
+  return wantedCache.list;
+}
+
+const sansFragment = (u) => String(u || "").split("#")[0];
+const isManifestUrl = (u) => /\.(m3u8|mpd)(\?|$)/i.test(String(u || "").split("?")[0] + "?");
+
+async function maybeRefreshExpired(tabId, mediaUrl, details) {
+  const wanted = await getRefreshWanted();
+  if (!wanted.length) return;
+  let tabUrl = "";
+  try {
+    tabUrl = (await ext.tabs.get(tabId))?.url || "";
+  } catch {
+    /* onglet fermé */
+  }
+  const frameUrl = details?.documentUrl || details?.originUrl || "";
+  for (const task of wanted) {
+    const last = recentlyRefreshed.get(task.id) || 0;
+    if (Date.now() - last < 15000) continue;
+    // Même type de lien : liste HLS/DASH ↔ liste, fichier ↔ fichier.
+    if (isManifestUrl(task.url) !== isManifestUrl(mediaUrl)) continue;
+    const samePage =
+      (task.page_url && sansFragment(task.page_url) === sansFragment(tabUrl)) ||
+      (task.referrer && frameUrl && sansFragment(task.referrer) === sansFragment(frameUrl)) ||
+      (task.referrer && sansFragment(task.referrer) === sansFragment(tabUrl));
+    if (!samePage) continue;
+    recentlyRefreshed.set(task.id, Date.now());
+    const res = await fetch(`${OPENDM_URL}/api/downloads/${task.id}/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: mediaUrl,
+        referrer: frameUrl || task.referrer || tabUrl,
+        user_agent: navigator.userAgent,
+        cookies: await getCookieHeader(mediaUrl),
+      }),
+    });
+    if (res.ok) wantedCache.at = 0;
+    return;
+  }
 }
 
 ext.webRequest.onBeforeRequest.addListener(
@@ -80,7 +137,7 @@ ext.webRequest.onBeforeRequest.addListener(
       lower.includes(".mpd") ||
       /\.(mp4|m4v|mkv|mov|m4a|mp3|aac|ogg|oga|opus|flac|wav|webm)$/.test(path)
     ) {
-      rememberMedia(details.tabId, details.url);
+      rememberMedia(details.tabId, details.url, details);
     }
   },
   { urls: ["<all_urls>"] }
@@ -96,7 +153,7 @@ ext.webRequest.onHeadersReceived.addListener(
     const isManifest = ct.includes("mpegurl") || ct.includes("dash+xml");
     const isMediaType = /^(video|audio)\//.test(ct) && !ct.startsWith("video/mp2t");
     if (isManifest || isMediaType || (details.type === "media" && !ct.startsWith("text/"))) {
-      rememberMedia(details.tabId, details.url);
+      rememberMedia(details.tabId, details.url, details);
     }
   },
   { urls: ["<all_urls>"] },
@@ -220,6 +277,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (title) filename = `${title}.${msg.target_container || "mp4"}`;
     }
     sendToOpenDm({
+      page_url: sender?.tab?.url,
       url: msg.url,
       filename,
       format_id: msg.format_id,

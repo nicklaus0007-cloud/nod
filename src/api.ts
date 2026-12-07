@@ -73,6 +73,12 @@ export const api = {
     return httpJson(`/downloads/${id}/pause`, { method: "POST" });
   },
 
+  /** Lien expiré : nouvel essai direct (« retry ») ou page d'origine ouverte (« opened »). */
+  async refreshLink(id: string): Promise<string> {
+    if (isTauri()) return invoke("refresh_link", { id });
+    return "unsupported";
+  },
+
   async resumeDownload(id: string): Promise<DownloadTask> {
     if (isTauri()) return invoke("resume_download", { id });
     return httpJson(`/downloads/${id}/resume`, { method: "POST" });

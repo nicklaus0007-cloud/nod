@@ -17,6 +17,60 @@ struct AppState {
     engine: OpenDmEngine,
     /// Captures du navigateur en attente d'affichage, par id de fenêtre « Info sur le fichier ».
     intercepts: Mutex<HashMap<String, PendingIntercept>>,
+    /// Un téléchargement est en cours (la fenêtre principale se réduit au lieu de se cacher).
+    downloads_active: std::sync::atomic::AtomicBool,
+}
+
+const MAIN_TITLE: &str = "OpenDM — Gestionnaire de téléchargements";
+
+/// Ouvre une adresse web dans le navigateur par défaut.
+fn open_in_browser(url: &str) -> Result<(), String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("Adresse non valide : {url}"));
+    }
+    #[cfg(target_os = "windows")]
+    let r = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(format!("\"{url}\""))
+            .spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// yt-dlp sait-il relire la page lui-même (YouTube, sites reconnus) ? Alors un simple
+/// nouvel essai suffit : il obtient un lien neuf. Sinon (flux .m3u8, fichier direct d'un
+/// lecteur), il faut rouvrir la page d'origine pour que l'extension capte un nouveau lien.
+fn can_retry_directly(t: &DownloadTask) -> bool {
+    let u = t.url.to_lowercase();
+    t.content_type == opendm_core::models::ContentType::StreamingVideo
+        && !u.contains(".m3u8")
+        && !u.contains(".mpd")
+}
+
+/// Page à rouvrir pour obtenir un nouveau lien.
+fn origin_page(t: &DownloadTask) -> Option<String> {
+    t.page_url
+        .clone()
+        .or_else(|| t.referrer.clone())
+        .filter(|u| u.starts_with("http"))
+}
+
+/// Rafraîchit le lien d'un téléchargement : nouvel essai direct, ou page d'origine ouverte
+/// dans le navigateur (l'extension enverra le nouveau lien dès que la vidéo sera relancée).
+async fn refresh_link_inner(engine: &OpenDmEngine, id: Uuid) -> Result<String, String> {
+    let task = engine.get_task(id).await.ok_or("Tâche introuvable")?;
+    if can_retry_directly(&task) {
+        engine.resume_task(id).await.map_err(|e| e.to_string())?;
+        return Ok("retry".into());
+    }
+    let page = origin_page(&task).ok_or("Page d'origine inconnue")?;
+    open_in_browser(&page)?;
+    Ok("opened".into())
 }
 
 const FILEINFO_PREFIX: &str = "fileinfo-";
@@ -386,6 +440,12 @@ async fn remove_download(state: State<'_, AppState>, id: String) -> Result<(), S
 }
 
 #[tauri::command]
+async fn refresh_link(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let uuid = Uuid::parse_str(&id).map_err(|e| e.to_string())?;
+    refresh_link_inner(&state.engine, uuid).await
+}
+
+#[tauri::command]
 async fn take_pending_intercept(
     state: State<'_, AppState>,
 ) -> Result<Option<opendm_core::models::PendingIntercept>, String> {
@@ -414,7 +474,18 @@ pub fn run() {
                     // Seule la fenêtre principale se cache dans la zone de notification ;
                     // les fenêtres « Info sur le fichier » se ferment vraiment.
                     if window.label() == "main" {
-                        let _ = window.hide();
+                        // Téléchargement en cours : réduite (reste dans la barre des tâches
+                        // avec sa jauge de progression) ; sinon cachée dans la zone de notification.
+                        let active = window
+                            .app_handle()
+                            .try_state::<AppState>()
+                            .map(|s| s.downloads_active.load(std::sync::atomic::Ordering::Relaxed))
+                            .unwrap_or(false);
+                        if active {
+                            let _ = window.minimize();
+                        } else {
+                            let _ = window.hide();
+                        }
                         api.prevent_close();
                     }
                     if let Some(mem) = window.app_handle().try_state::<WindowMemory>() {
@@ -460,6 +531,7 @@ pub fn run() {
             app.manage(AppState {
                 engine,
                 intercepts: Mutex::new(HashMap::new()),
+                downloads_active: Default::default(),
             });
 
             // Taille / position des fenêtres mémorisées d'une ouverture à l'autre.
@@ -495,6 +567,90 @@ pub fn run() {
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                         while let Some(intercept) = watch_engine.take_pending_intercept().await {
                             open_fileinfo_window(&handle, intercept);
+                        }
+                    }
+                });
+
+                // Toutes les secondes : jauge de la barre des tâches, % dans le titre,
+                // et rafraîchissement automatique des liens expirés.
+                let handle = app.handle().clone();
+                let engine_watch = app.state::<AppState>().engine.clone();
+                runtime.spawn(async move {
+                    use opendm_core::models::DownloadStage as St;
+                    use tauri::window::{ProgressBarState, ProgressBarStatus};
+                    // Échecs déjà présents au lancement : on ne rouvre pas leurs pages.
+                    // Clé (id, date de l'échec) : chaque nouvel échec est traité une fois,
+                    // au plus 3 fois par téléchargement (pas de boucle sans fin).
+                    let mut handled: std::collections::HashSet<(Uuid, String)> = engine_watch
+                        .list_tasks()
+                        .await
+                        .into_iter()
+                        .filter(|t| t.stage == St::Failed)
+                        .map(|t| (t.id, t.updated_at.to_rfc3339()))
+                        .collect();
+                    let mut attempts: HashMap<Uuid, u8> = HashMap::new();
+                    let mut last: Option<(Option<u64>, bool)> = None;
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        let tasks = engine_watch.list_tasks().await;
+
+                        let running: Vec<&DownloadTask> = tasks
+                            .iter()
+                            .filter(|t| {
+                                matches!(
+                                    t.stage,
+                                    St::Initializing
+                                        | St::DetectingContent
+                                        | St::DownloadingFile
+                                        | St::ProcessingStream
+                                        | St::AssemblingAndMuxing
+                                        | St::PostProcessing
+                                        | St::Queued
+                                )
+                            })
+                            .collect();
+                        let active = !running.is_empty();
+                        if let Some(s) = handle.try_state::<AppState>() {
+                            s.downloads_active
+                                .store(active, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        let (done, total) = running
+                            .iter()
+                            .filter_map(|t| t.total_bytes.filter(|&b| b > 0).map(|b| (t.downloaded_bytes.min(b), b)))
+                            .fold((0u64, 0u64), |(d, s), (a, b)| (d + a, s + b));
+                        let pct = (total > 0).then(|| done * 100 / total);
+                        let state = (pct, active);
+                        if last != Some(state) {
+                            last = Some(state);
+                            if let Some(main) = handle.get_webview_window("main") {
+                                let bar = if !active {
+                                    ProgressBarState { status: Some(ProgressBarStatus::None), progress: None }
+                                } else if let Some(p) = pct {
+                                    ProgressBarState { status: Some(ProgressBarStatus::Normal), progress: Some(p) }
+                                } else {
+                                    ProgressBarState { status: Some(ProgressBarStatus::Indeterminate), progress: None }
+                                };
+                                let _ = main.set_progress_bar(bar);
+                                let title = match (active, pct) {
+                                    (true, Some(p)) => format!("{p} % – {MAIN_TITLE}"),
+                                    (true, None) => format!("Téléchargement… – {MAIN_TITLE}"),
+                                    _ => MAIN_TITLE.to_string(),
+                                };
+                                let _ = main.set_title(&title);
+                            }
+                        }
+
+                        // Lien expiré : nouvel essai direct, sinon page d'origine rouverte une fois.
+                        for t in tasks.iter().filter(|t| t.stage == St::Failed && t.needs_refresh) {
+                            if !handled.insert((t.id, t.updated_at.to_rfc3339())) {
+                                continue;
+                            }
+                            let n = attempts.entry(t.id).or_insert(0);
+                            if *n >= 3 {
+                                continue;
+                            }
+                            *n += 1;
+                            let _ = refresh_link_inner(&engine_watch, t.id).await;
                         }
                     }
                 });
@@ -559,7 +715,8 @@ pub fn run() {
             reveal_path,
             resize_self,
             close_self,
-            show_main
+            show_main,
+            refresh_link
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

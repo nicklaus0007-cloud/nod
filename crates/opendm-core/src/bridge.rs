@@ -36,6 +36,8 @@ pub fn build_router(engine: OpenDmEngine) -> Router {
         .route("/api/intercept/pending", get(take_pending))
         .route("/api/downloads/:id/pause", post(pause_download))
         .route("/api/downloads/:id/resume", post(resume_download))
+        .route("/api/downloads/:id/refresh", post(refresh_download))
+        .route("/api/refresh/wanted", get(refresh_wanted))
         .route("/api/downloads/:id", delete(delete_download))
         .layer(CorsLayer::permissive())
         .with_state(engine)
@@ -109,6 +111,24 @@ async fn prompt_intercept(
 ) -> Result<Json<crate::models::PendingIntercept>, (StatusCode, String)> {
     engine
         .enqueue_pending_intercept(req)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+async fn refresh_wanted(
+    State(engine): State<OpenDmEngine>,
+) -> Json<Vec<crate::models::DownloadTask>> {
+    Json(engine.refresh_wanted().await)
+}
+
+async fn refresh_download(
+    State(engine): State<OpenDmEngine>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<crate::models::RefreshRequest>,
+) -> Result<Json<crate::models::DownloadTask>, (StatusCode, String)> {
+    engine
+        .refresh_task(id, req)
         .await
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))

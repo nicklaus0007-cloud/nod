@@ -503,8 +503,16 @@ export function App() {
                             t.stage === "failed" ? (
                             <button
                               className="btn btn-icon"
-                              title="Démarrer / Reprendre"
-                              onClick={() => api.resumeDownload(t.id)}
+                              title={
+                                t.needs_refresh
+                                  ? "Rafraîchir le lien (rouvre la page d'origine si besoin)"
+                                  : "Démarrer / Reprendre"
+                              }
+                              onClick={() =>
+                                t.needs_refresh
+                                  ? api.refreshLink(t.id)
+                                  : api.resumeDownload(t.id)
+                              }
                             >
                               <Play size={14} />
                             </button>
