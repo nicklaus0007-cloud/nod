@@ -31,7 +31,7 @@
         <item name="textAppearanceLabelSmall">@style/NOD.TextAppearance.LabelSmall</item>
     </style>
 
-    <style name="NOD.Title">
+    <style name="NOD.Title" parent="">
         <item name="android:fontFamily">@font/nod_title</item>
         <item name="android:textColor">@color/text</item>
     </style>
