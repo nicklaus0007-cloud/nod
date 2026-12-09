@@ -12,4 +12,15 @@
         <item name="android:windowLightStatusBar">@bool/lightBars</item>
         <item name="android:windowLightNavigationBar">@bool/lightBars</item>
     </style>
+
+    <!-- fenêtre de partage : transparente, s'affiche par-dessus l'appli d'origine -->
+    <style name="Theme.OpenDM.Share" parent="Theme.OpenDM">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

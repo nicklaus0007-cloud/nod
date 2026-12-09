@@ -157,6 +157,26 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private var lastClip = ""
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || !Settings.clipboardDetect) return
+        // Android ne laisse lire le presse-papiers qu'une fois l'appli au premier plan
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = try { cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() } catch (_: Exception) { null }
+        val url = Links.extract(text)?.let { Links.clean(it) } ?: return
+        val prefs = getSharedPreferences("ui", 0)
+        if (url == lastClip || url == prefs.getString("last_clip", "")) return
+        lastClip = url
+        prefs.edit().putString("last_clip", url).apply()
+        val host = Uri.parse(url).host?.removePrefix("www.") ?: "lien"
+        val sb = Snackbar.make(findViewById(R.id.content), "Lien copié ($host) : le télécharger ?", Snackbar.LENGTH_LONG)
+        sb.setAction("TÉLÉCHARGER") { openFormatSheet(url, "", "", CookieJar.collect(url), "", emptyList()) }
+        sb.anchorView = bottomNav
+        sb.show()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
@@ -167,9 +187,9 @@ class MainActivity : AppCompatActivity() {
         intent.getStringExtra(EXTRA_TAB)?.let { selectTab(it) }
         if (intent.action == Intent.ACTION_SEND) {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-            val url = Regex("https?://\\S+").find(text)?.value ?: return
+            val url = Links.extract(text)?.let { Links.clean(it) } ?: return
             selectTab("browser")
-            openFormatSheet(url, "", "", "", "", emptyList())
+            openFormatSheet(url, "", "", CookieJar.collect(url), "", emptyList())
         }
     }
 
@@ -220,111 +240,11 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- Fenêtre des formats ----------------
 
-    private fun networkLabel(): String {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "Hors ligne"
-        return when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Données mobiles"
-            else -> "Connecté"
-        }
-    }
-
     fun openFormatSheet(target: String, referer: String, ua: String, cookies: String, titleHint: String, streams: List<String>) {
-        val dlg = BottomSheetDialog(this)
-        val v = LayoutInflater.from(this).inflate(R.layout.sheet_format, null)
-        v.findViewById<TextView>(R.id.netLabel).text = networkLabel()
-        val thumb = v.findViewById<ImageView>(R.id.sheetThumb)
-        val dur = v.findViewById<TextView>(R.id.sheetDur)
-        val title = v.findViewById<TextView>(R.id.sheetTitle)
-        val loading = v.findViewById<View>(R.id.sheetLoading)
-        val error = v.findViewById<TextView>(R.id.sheetError)
-        val grid = v.findViewById<RecyclerView>(R.id.sheetGrid)
-        val dlBtn = v.findViewById<LinearLayout>(R.id.btnSheetDownload)
-        val dlText = v.findViewById<TextView>(R.id.btnSheetDownloadText)
-        grid.layoutManager = GridLayoutManager(this, 3)
-        title.text = Titles.clean(titleHint).ifBlank { target }
-        dlBtn.alpha = 0.4f
-
-        var result: Probe.Result? = null
-        var adapter: QualityAdapter? = null
-        var customName = ""
-
-        fun fill(r: Probe.Result) {
-            result = r
-            loading.visibility = View.GONE
-            val best = Titles.best(r.title, titleHint)
-            if (best.isNotBlank() && customName.isBlank()) title.text = best
-            if (r.thumb.isNotBlank()) Thumbs.load(thumb, r.thumb) { Thumbs.url(r.thumb) }
-            val d = fmtDuration(r.duration)
-            dur.text = d
-            dur.visibility = if (d.isBlank()) View.GONE else View.VISIBLE
-            if (r.opts.isEmpty()) {
-                error.visibility = View.VISIBLE
-                error.text = (r.error ?: "Aucun format trouvé") +
-                    "\n\nAstuce : lance la lecture de la vidéo (après la pub), attends quelques secondes, puis touche à nouveau la bulle."
-                dlText.text = "Essayer quand même"
-                dlBtn.alpha = 1f
-                return
-            }
-            var def = r.opts.indexOfFirst { o -> o.label == "720P" }
-            if (def < 0) def = 0
-            val a = QualityAdapter(r.opts, def) { }
-            adapter = a
-            grid.adapter = a
-            dlBtn.alpha = 1f
-        }
-
-        val future = Probe.request(application, target, referer, ua, cookies, streams, titleHint)
-        if (future.isDone) {
-            try { fill(future.get()) } catch (_: Exception) { }
-        }
-        if (result == null) {
-            thread {
-                val r = try { future.get() } catch (e: Exception) {
-                    Probe.Result(titleHint, "", 0, emptyList(), DownloadService.friendlyError(e.message ?: "Erreur"))
-                }
-                runOnUiThread { if (dlg.isShowing) fill(r) }
-            }
-        }
-
-        v.findViewById<View>(R.id.btnSheetClose).setOnClickListener { dlg.dismiss() }
-        v.findViewById<View>(R.id.btnSheetRename).setOnClickListener {
-            val input = EditText(this).apply {
-                setText(customName.ifBlank { title.text.toString() })
-                setSelectAllOnFocus(true)
-            }
-            val box = LinearLayout(this).apply { setPadding(48, 16, 48, 0); addView(input) }
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Renommer le fichier")
-                .setView(box)
-                .setPositiveButton("OK") { _, _ ->
-                    customName = input.text.toString().trim()
-                    if (customName.isNotBlank()) title.text = customName
-                }
-                .setNegativeButton("Annuler", null)
-                .show()
-        }
-        dlBtn.setOnClickListener {
-            val r = result ?: return@setOnClickListener
-            val a = adapter
-            val opt = if (a != null) r.opts[a.selected] else Probe.Opt("", 0, "best", target)
-            enqueue(
-                DlItem(
-                    url = opt.target, title = customName.ifBlank { Titles.best(r.title, titleHint) }, mode = opt.mode,
-                    referer = referer, userAgent = ua, cookies = cookies,
-                    thumb = r.thumb, duration = r.duration, customName = customName,
-                )
-            )
-            dlg.dismiss()
-        }
-        dlg.setContentView(v)
-        dlg.show()
+        FormatSheet(this).show(target, referer, ua, cookies, titleHint, streams, onEnqueue = { enqueued() })
     }
 
-    private fun enqueue(item: DlItem) {
-        DownloadStore.add(item)
-        DownloadService.start(this, item.id)
+    private fun enqueued() {
         val sb = Snackbar.make(findViewById(R.id.content), "Téléchargement lancé", Snackbar.LENGTH_SHORT)
         sb.setAction("VOIR") { selectTab("progress") }
         sb.anchorView = bottomNav
@@ -417,9 +337,9 @@ class MainActivity : AppCompatActivity() {
     private fun pasteAndDownload() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
-        val url = text?.let { Regex("https?://\\S+").find(it)?.value }
+        val url = Links.extract(text)?.let { Links.clean(it) }
         if (url == null) { toast("Copie d'abord un lien, puis réessaie"); return }
-        openFormatSheet(url, "", "", "", "", emptyList())
+        openFormatSheet(url, "", "", CookieJar.collect(url), "", emptyList())
     }
 
     // ---------------- Fichiers terminés ----------------
@@ -528,6 +448,8 @@ class MainActivity : AppCompatActivity() {
         sw("Bloqueur de publicités", Settings.adblock) { Settings.adblock = it }
         sw("Téléchargement accéléré (16 connexions)", Settings.turbo) { Settings.turbo = it }
         sw("Télécharger en Wi-Fi uniquement", Settings.wifiOnly) { Settings.wifiOnly = it }
+        sw("Partage depuis une autre appli : télécharger directement (meilleure qualité)", Settings.shareDirect) { Settings.shareDirect = it }
+        sw("Proposer de télécharger un lien copié", Settings.clipboardDetect) { Settings.clipboardDetect = it }
 
         val themeTitle = TextView(this)
         themeTitle.text = "Thème"

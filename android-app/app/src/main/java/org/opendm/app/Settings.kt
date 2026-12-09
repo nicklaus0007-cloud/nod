@@ -24,6 +24,16 @@ object Settings {
         get() = p.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         set(v) = p.edit().putInt("theme", v).apply()
 
+    /** Partage depuis une autre appli : télécharger tout de suite en meilleure qualité, sans fenêtre. */
+    var shareDirect: Boolean
+        get() = p.getBoolean("share_direct", false)
+        set(v) = p.edit().putBoolean("share_direct", v).apply()
+
+    /** Proposer de télécharger un lien copié en ouvrant l'appli. */
+    var clipboardDetect: Boolean
+        get() = p.getBoolean("clipboard_detect", true)
+        set(v) = p.edit().putBoolean("clipboard_detect", v).apply()
+
     /** Moteur du navigateur intégré : "chrome" (WebView du téléphone) ou "firefox" (GeckoView). */
     var engine: String
         get() = p.getString("engine", "chrome") ?: "chrome"

@@ -27,7 +27,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="OpenDM"
+            android:launchMode="standard"
+            android:taskAffinity=""
+            android:theme="@style/Theme.OpenDM.Share">
+            <intent-filter android:label="Télécharger avec OpenDM">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />

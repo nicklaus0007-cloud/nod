@@ -56,25 +56,41 @@ object Probe {
         } catch (e: Throwable) {
             error = DownloadService.friendlyError(e.message ?: "Erreur inconnue")
         }
+        // repli sans compte (Instagram, X, TikTok…) : on lit la version publique de la publication
+        var streamList = streams
+        var title = titleHint
+        var thumb = ""
+        var ref = referer
+        var fromNoLogin = false
+        if (streamList.isEmpty()) {
+            val f = NoLogin.resolve(app, target)
+            fromNoLogin = f != null
+            if (f != null) {
+                streamList = f.urls
+                if (Titles.looksLikeId(Titles.clean(title))) title = f.title
+                thumb = f.thumb
+                if (ref.isBlank()) ref = f.referer
+            }
+        }
         // repli : les vidéos captées pendant la lecture
         val opts = mutableListOf<Opt>()
-        for (s in streams.take(4)) {
+        for (s in streamList.take(4)) {
             if (s.contains(".m3u8") || s.contains(".mpd")) {
                 try {
-                    val info = YoutubeDL.getInstance().getInfo(baseRequest(app, s, referer, ua, cookies))
+                    val info = YoutubeDL.getInstance().getInfo(baseRequest(app, s, ref, ua, cookies))
                     opts.addAll(optionsFrom(info, s).filter { o -> o.mode != "audio" })
                 } catch (_: Throwable) {
                     opts.add(Opt("FLUX", 0, "best", s))
                 }
             } else {
-                val size = headSize(s, referer, ua)
-                if (size in 1 until 3_000_000L) continue // trop petit : sûrement une pub
+                val size = headSize(s, ref, ua)
+                if (!fromNoLogin && size in 1 until 3_000_000L) continue // trop petit : sûrement une pub
                 opts.add(Opt("MP4", size, "best", s))
             }
         }
         if (opts.isNotEmpty()) {
             opts.add(Opt("MP3", 0, "audio", opts.first().target))
-            return Result(Titles.clean(titleHint), "", 0, opts.distinctBy { o -> o.label + o.target }, null)
+            return Result(Titles.clean(title), thumb, 0, opts.distinctBy { o -> o.label + o.target }, null)
         }
         return Result(titleHint, "", 0, emptyList(), error ?: "Aucune vidéo trouvée sur cette page")
     }
