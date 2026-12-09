@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
-  "name": "OpenDM",
+  "name": "NOD",
   "version": "1.0",
-  "description": "Détection des vidéos et bloqueur de pubs d'OpenDM",
+  "description": "Détection des vidéos et bloqueur de pubs de NOD",
   "browser_specific_settings": { "gecko": { "id": "opendm@opendm.org" } },
   "permissions": [
     "nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons",

@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#12151C</color>
-    <color name="surface">#1B2030</color>
-    <color name="pill">#252B3B</color>
-    <color name="text">#F1F5F9</color>
-    <color name="muted">#94A3B8</color>
-    <color name="accent">#4C9AFF</color>
-    <color name="divider">#2E3648</color>
-    <color name="fabIdle">#4B5563</color>
+    <!-- identité NOD : bleu cobalt, blanc pur, charbon profond -->
+    <color name="bg">#181C20</color>
+    <color name="surface">#20252C</color>
+    <color name="pill">#2A3039</color>
+    <color name="text">#F4F6F9</color>
+    <color name="muted">#97A3B4</color>
+    <color name="accent">#3E7BE8</color>
+    <color name="divider">#323A45</color>
+    <color name="fabIdle">#4A5260</color>
     <color name="fabHot">#EF4444</color>
     <color name="ok">#4ADE80</color>
     <color name="err">#F87171</color>

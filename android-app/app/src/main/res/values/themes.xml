@@ -11,7 +11,91 @@
         <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:windowLightStatusBar">@bool/lightBars</item>
         <item name="android:windowLightNavigationBar">@bool/lightBars</item>
+        <!-- polices NOD : Inter pour le texte, Montserrat pour les titres -->
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+        <item name="textAppearanceDisplayLarge">@style/NOD.TextAppearance.DisplayLarge</item>
+        <item name="textAppearanceDisplayMedium">@style/NOD.TextAppearance.DisplayMedium</item>
+        <item name="textAppearanceDisplaySmall">@style/NOD.TextAppearance.DisplaySmall</item>
+        <item name="textAppearanceHeadlineLarge">@style/NOD.TextAppearance.HeadlineLarge</item>
+        <item name="textAppearanceHeadlineMedium">@style/NOD.TextAppearance.HeadlineMedium</item>
+        <item name="textAppearanceHeadlineSmall">@style/NOD.TextAppearance.HeadlineSmall</item>
+        <item name="textAppearanceTitleLarge">@style/NOD.TextAppearance.TitleLarge</item>
+        <item name="textAppearanceTitleMedium">@style/NOD.TextAppearance.TitleMedium</item>
+        <item name="textAppearanceTitleSmall">@style/NOD.TextAppearance.TitleSmall</item>
+        <item name="textAppearanceBodyLarge">@style/NOD.TextAppearance.BodyLarge</item>
+        <item name="textAppearanceBodyMedium">@style/NOD.TextAppearance.BodyMedium</item>
+        <item name="textAppearanceBodySmall">@style/NOD.TextAppearance.BodySmall</item>
+        <item name="textAppearanceLabelLarge">@style/NOD.TextAppearance.LabelLarge</item>
+        <item name="textAppearanceLabelMedium">@style/NOD.TextAppearance.LabelMedium</item>
+        <item name="textAppearanceLabelSmall">@style/NOD.TextAppearance.LabelSmall</item>
     </style>
+
+    <style name="NOD.Title">
+        <item name="android:fontFamily">@font/nod_title</item>
+        <item name="android:textColor">@color/text</item>
+    </style>
+    <style name="NOD.TextAppearance.DisplayLarge" parent="TextAppearance.Material3.DisplayLarge">
+        <item name="fontFamily">@font/nod_title</item>
+        <item name="android:fontFamily">@font/nod_title</item>
+    </style>
+    <style name="NOD.TextAppearance.DisplayMedium" parent="TextAppearance.Material3.DisplayMedium">
+        <item name="fontFamily">@font/nod_title</item>
+        <item name="android:fontFamily">@font/nod_title</item>
+    </style>
+    <style name="NOD.TextAppearance.DisplaySmall" parent="TextAppearance.Material3.DisplaySmall">
+        <item name="fontFamily">@font/nod_title</item>
+        <item name="android:fontFamily">@font/nod_title</item>
+    </style>
+    <style name="NOD.TextAppearance.HeadlineLarge" parent="TextAppearance.Material3.HeadlineLarge">
+        <item name="fontFamily">@font/nod_title</item>
+        <item name="android:fontFamily">@font/nod_title</item>
+    </style>
+    <style name="NOD.TextAppearance.HeadlineMedium" parent="TextAppearance.Material3.HeadlineMedium">
+        <item name="fontFamily">@font/nod_title</item>
+        <item name="android:fontFamily">@font/nod_title</item>
+    </style>
+    <style name="NOD.TextAppearance.HeadlineSmall" parent="TextAppearance.Material3.HeadlineSmall">
+        <item name="fontFamily">@font/nod_title</item>
+        <item name="android:fontFamily">@font/nod_title</item>
+    </style>
+    <style name="NOD.TextAppearance.TitleLarge" parent="TextAppearance.Material3.TitleLarge">
+        <item name="fontFamily">@font/nod_title</item>
+        <item name="android:fontFamily">@font/nod_title</item>
+    </style>
+    <style name="NOD.TextAppearance.TitleMedium" parent="TextAppearance.Material3.TitleMedium">
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+    </style>
+    <style name="NOD.TextAppearance.TitleSmall" parent="TextAppearance.Material3.TitleSmall">
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+    </style>
+    <style name="NOD.TextAppearance.BodyLarge" parent="TextAppearance.Material3.BodyLarge">
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+    </style>
+    <style name="NOD.TextAppearance.BodyMedium" parent="TextAppearance.Material3.BodyMedium">
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+    </style>
+    <style name="NOD.TextAppearance.BodySmall" parent="TextAppearance.Material3.BodySmall">
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+    </style>
+    <style name="NOD.TextAppearance.LabelLarge" parent="TextAppearance.Material3.LabelLarge">
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+    </style>
+    <style name="NOD.TextAppearance.LabelMedium" parent="TextAppearance.Material3.LabelMedium">
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+    </style>
+    <style name="NOD.TextAppearance.LabelSmall" parent="TextAppearance.Material3.LabelSmall">
+        <item name="fontFamily">@font/nod_body</item>
+        <item name="android:fontFamily">@font/nod_body</item>
+    </style>
+
 
     <!-- fenêtre de partage : transparente, s'affiche par-dessus l'appli d'origine -->
     <style name="Theme.OpenDM.Share" parent="Theme.OpenDM">

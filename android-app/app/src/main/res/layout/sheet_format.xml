@@ -75,6 +75,7 @@
 
         <TextView
             android:id="@+id/sheetTitle"
+            android:fontFamily="@font/nod_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="14dp"

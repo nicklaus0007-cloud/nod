@@ -13,7 +13,8 @@
         android:allowBackup="false"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="OpenDM"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="NOD"
         android:theme="@style/Theme.OpenDM"
         android:usesCleartextTraffic="true">
 
@@ -33,11 +34,11 @@
             android:name=".ShareActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="OpenDM"
+            android:label="NOD"
             android:launchMode="standard"
             android:taskAffinity=""
             android:theme="@style/Theme.OpenDM.Share">
-            <intent-filter android:label="Télécharger avec OpenDM">
+            <intent-filter android:label="Télécharger avec NOD">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />

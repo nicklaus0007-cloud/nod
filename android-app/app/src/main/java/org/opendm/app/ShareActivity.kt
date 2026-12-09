@@ -28,7 +28,7 @@ class ShareActivity : AppCompatActivity() {
 
         if (Settings.shareDirect) {
             // téléchargement immédiat en meilleure qualité, sans choisir
-            Toast.makeText(this, "OpenDM cherche la vidéo…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "NOD cherche la vidéo…", Toast.LENGTH_SHORT).show()
             val future = Probe.request(application, url, "", "", cookies, emptyList(), "")
             kotlin.concurrent.thread {
                 val r = try { future.get() } catch (_: Exception) { null }
@@ -42,7 +42,7 @@ class ShareActivity : AppCompatActivity() {
                     )
                     DownloadStore.add(item)
                     DownloadService.start(this, item.id)
-                    Toast.makeText(this, "Téléchargement lancé dans OpenDM", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Téléchargement lancé dans NOD", Toast.LENGTH_SHORT).show()
                     finish()
                 }
             }
@@ -51,7 +51,7 @@ class ShareActivity : AppCompatActivity() {
 
         FormatSheet(this).show(
             url, "", "", cookies, "", emptyList(),
-            onEnqueue = { Toast.makeText(this, "Téléchargement lancé — suivi dans OpenDM", Toast.LENGTH_SHORT).show() },
+            onEnqueue = { Toast.makeText(this, "Téléchargement lancé — suivi dans NOD", Toast.LENGTH_SHORT).show() },
             onDismiss = { finish() },
         )
     }

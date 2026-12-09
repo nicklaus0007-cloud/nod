@@ -15,6 +15,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:fontFamily="@font/nod_title"
             android:text="Onglets"
             android:textColor="@color/text"
             android:textSize="28sp" />

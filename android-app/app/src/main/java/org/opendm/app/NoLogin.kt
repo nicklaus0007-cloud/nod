@@ -76,7 +76,7 @@ object NoLogin {
             try {
                 val c = URL(api).openConnection() as HttpURLConnection
                 c.connectTimeout = 8000; c.readTimeout = 8000
-                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) OpenDM")
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) NOD")
                 val body = c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
                 val o = JSONObject(body)
                 val urls = mutableListOf<String>()

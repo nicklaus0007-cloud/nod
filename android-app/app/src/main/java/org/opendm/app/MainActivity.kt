@@ -302,13 +302,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun doneMenu(anchor: View) {
         val m = PopupMenu(this, anchor)
-        m.menu.add(0, 1, 0, "Ouvrir le dossier OpenDM")
+        m.menu.add(0, 1, 0, "Ouvrir le dossier NOD")
         m.menu.add(0, 2, 1, "Vider la liste (garde les fichiers)")
         m.setOnMenuItemClickListener { mi ->
             when (mi.itemId) {
                 1 -> try {
                     startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } catch (_: Exception) { toast("Ouvre Mes fichiers > Téléchargements > OpenDM") }
+                } catch (_: Exception) { toast("Ouvre Mes fichiers > Téléchargements > NOD") }
                 2 -> DownloadStore.all().filter { it.status == DlItem.STATUS_DONE }.forEach { DownloadStore.remove(it.id) }
             }
             true
@@ -400,7 +400,7 @@ class MainActivity : AppCompatActivity() {
                     try { contentResolver.delete(Uri.parse(u), null, null) } catch (_: Exception) { failed = true }
                 }
                 DownloadStore.remove(item.id)
-                if (failed) toast("Retiré de la liste. Supprime le fichier depuis Mes fichiers > Téléchargements > OpenDM.")
+                if (failed) toast("Retiré de la liste. Supprime le fichier depuis Mes fichiers > Téléchargements > NOD.")
             }
             .setNegativeButton("Annuler", null)
             .show()
@@ -515,8 +515,8 @@ class MainActivity : AppCompatActivity() {
                     "2. Lance la lecture (et laisse passer la pub s'il y en a une).\n\n" +
                     "3. La bulle devient rouge : touche-la.\n\n" +
                     "4. Choisis la qualité, puis Télécharger.\n\n" +
-                    "5. Suis l'avancement dans Progression ; le fichier arrive dans Terminé (et dans Téléchargements/OpenDM).\n\n" +
-                    "Astuces : la bulle se déplace en la faisant glisser. Depuis une autre appli, Partager → OpenDM marche aussi."
+                    "5. Suis l'avancement dans Progression ; le fichier arrive dans Terminé (et dans Téléchargements/NOD).\n\n" +
+                    "Astuces : la bulle se déplace en la faisant glisser. Depuis une autre appli, Partager → NOD marche aussi."
             )
             .setPositiveButton("OK", null)
             .show()

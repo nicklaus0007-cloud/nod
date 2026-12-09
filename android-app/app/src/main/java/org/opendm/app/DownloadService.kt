@@ -52,7 +52,7 @@ class DownloadService : Service() {
 
     private fun goForeground() {
         if (foreground) return
-        val n = buildNotification("OpenDM", "Téléchargement en cours…", -1)
+        val n = buildNotification("NOD", "Téléchargement en cours…", -1)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
@@ -256,7 +256,7 @@ class DownloadService : Service() {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, src.name)
             put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/OpenDM")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/NOD")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val resolver = contentResolver
