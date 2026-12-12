@@ -31,11 +31,6 @@ jobs:
       - name: Renommer
         run: cp android-app/app/build/outputs/apk/release/app-release.apk OpenDM.apk
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OpenDM-apk
-          path: OpenDM.apk
-
       - name: Publier la release
         uses: softprops/action-gh-release@v2
         with:
