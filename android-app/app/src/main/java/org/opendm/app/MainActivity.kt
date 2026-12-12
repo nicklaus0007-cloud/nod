@@ -91,10 +91,7 @@ class MainActivity : AppCompatActivity() {
             onToggle = { item ->
                 when (item.status) {
                     DlItem.STATUS_RUNNING, DlItem.STATUS_QUEUED, DlItem.STATUS_WAITING -> DownloadService.pause(this, item.id)
-                    else -> {
-                        DownloadStore.update(item.id) { it.status = DlItem.STATUS_QUEUED; it.error = ""; it.stage = "" }
-                        DownloadService.start(this, item.id)
-                    }
+                    else -> retry(item)
                 }
             },
         )
@@ -130,6 +127,41 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         handleIntent(intent)
+    }
+
+    /**
+     * Réessayer : si la vidéo venait d'une capture (lien temporaire), on refait une capture
+     * neuve depuis la page d'origine avant de relancer le téléchargement.
+     */
+    private fun retry(item: DlItem) {
+        val captured = item.status == DlItem.STATUS_ERROR && item.referer.isNotBlank() && item.url != item.referer
+        if (!captured) {
+            DownloadStore.update(item.id) { it.status = DlItem.STATUS_QUEUED; it.error = ""; it.stage = "" }
+            DownloadService.start(this, item.id)
+            return
+        }
+        DownloadStore.update(item.id, persist = false) { it.status = DlItem.STATUS_QUEUED; it.error = ""; it.stage = "Nouvelle capture de la vidéo…" }
+        thread {
+            Probe.invalidateAll()
+            val f = try { NoLogin.resolve(application, item.referer) } catch (_: Throwable) { null }
+            val oldBase = item.url.substringBefore('?')
+            val oldHls = item.url.contains(".m3u8")
+            val pick = f?.urls?.let { list ->
+                list.firstOrNull { u -> u.substringBefore('?') == oldBase }
+                    ?: list.firstOrNull { u -> u.contains(".m3u8") == oldHls }
+                    ?: list.firstOrNull()
+            }
+            runOnUiThread {
+                DownloadStore.update(item.id) {
+                    if (pick != null) {
+                        it.url = pick
+                        it.cookies = (it.cookies + "\n" + CookieJar.collect(pick, item.referer)).trim()
+                    }
+                    it.stage = if (pick != null) "" else "Capture impossible : nouvel essai avec l'ancien lien"
+                }
+                DownloadService.start(this, item.id)
+            }
+        }
     }
 
     private fun setupRecycler(rv: RecyclerView, a: RecyclerView.Adapter<*>) {

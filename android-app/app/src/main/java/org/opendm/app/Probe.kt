@@ -24,19 +24,27 @@ object Probe {
 
     private val pool = Executors.newFixedThreadPool(3)
     private val futures = ConcurrentHashMap<String, Future<Result>>()
+    private val stamps = ConcurrentHashMap<String, Long>()
+
+    /** Oublie toutes les analyses (rafraîchissement de page, nouvel essai). */
+    fun invalidateAll() { futures.clear(); stamps.clear() }
 
     fun request(
         app: Application, target: String, referer: String, ua: String, cookies: String,
         streams: List<String>, titleHint: String,
     ): Future<Result> {
-        val key = target
+        // la clé dépend aussi des vidéos captées : après un rafraîchissement, nouvelle analyse
+        val key = target + "|" + streams.sorted().hashCode()
+        val stamp = stamps[key] ?: 0L
         futures[key]?.let { f ->
+            val fresh = System.currentTimeMillis() - stamp < 90_000L
             if (!f.isDone) return f
             val ok = try { f.get().opts.isNotEmpty() } catch (_: Exception) { false }
-            if (ok) return f
+            if (ok && fresh) return f
         }
         val f = pool.submit(Callable { run(app, target, referer, ua, cookies, streams, titleHint) })
         futures[key] = f
+        stamps[key] = System.currentTimeMillis()
         if (futures.size > 30) futures.keys.take(10).forEach { k -> futures.remove(k) }
         return f
     }

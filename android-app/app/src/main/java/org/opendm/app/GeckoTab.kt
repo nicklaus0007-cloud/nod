@@ -81,6 +81,7 @@ class GeckoTab(ctx: Context, host: Host) : EngineTab(host) {
     private var curUrl: String? = null
     private var curTitle: String? = null
     private var back = false
+    private var scrollY = 0
     private var port: WebExtension.Port? = null
     private var reqSeq = 0
     private val pendingCookies = HashMap<Int, (String) -> Unit>()
@@ -149,6 +150,10 @@ class GeckoTab(ctx: Context, host: Host) : EngineTab(host) {
         })
         session.setContentDelegate(object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) { curTitle = title }
+            override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: GeckoSession.ContentDelegate.ContextElement) {
+                if (element.linkUri == null && element.srcUri == null) return
+                host.onContextMenu(tab, element.linkUri, element.srcUri, element.type, element.linkText ?: element.title)
+            }
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val u = response.uri
                 val type = response.headers["Content-Type"] ?: response.headers["content-type"]
@@ -159,6 +164,9 @@ class GeckoTab(ctx: Context, host: Host) : EngineTab(host) {
                 val cd = response.headers["Content-Disposition"] ?: response.headers["content-disposition"]
                 host.onDownload(tab, u, userAgent(), cd, type)
             }
+        })
+        session.setScrollDelegate(object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) { this@GeckoTab.scrollY = scrollY }
         })
         session.open(Gecko.runtime(ctx))
         gv.setSession(session)
@@ -180,6 +188,8 @@ class GeckoTab(ctx: Context, host: Host) : EngineTab(host) {
     override fun goForward() = session.goForward()
     override fun reload() = session.reload()
     override fun destroy() = session.close()
+    override fun stop() = session.stop()
+    override fun atTop(): Boolean = scrollY <= 0
     override fun userAgent(): String = info.optString("ua").ifBlank { GeckoSession.getDefaultUserAgent() }
 
     override fun inspect(cb: () -> Unit) {

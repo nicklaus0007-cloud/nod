@@ -67,8 +67,8 @@
                     android:layout_height="40dp"
                     android:layout_gravity="end|center_vertical"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Effacer"
-                    android:src="@drawable/ic_close"
+                    android:contentDescription="Recharger"
+                    android:src="@drawable/ic_refresh"
                     app:tint="@color/text" />
             </FrameLayout>
 
@@ -105,10 +105,16 @@
             android:layout_height="0dp"
             android:layout_weight="1">
 
-            <FrameLayout
-                android:id="@+id/webHolder"
+            <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+                android:id="@+id/swipeRefresh"
                 android:layout_width="match_parent"
-                android:layout_height="match_parent" />
+                android:layout_height="match_parent">
+
+                <FrameLayout
+                    android:id="@+id/webHolder"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+            </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
             <ScrollView
                 android:id="@+id/homeView"

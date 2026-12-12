@@ -25,12 +25,15 @@ abstract class EngineTab(protected val host: Host) {
         fun onMedia(t: EngineTab, url: String)
         fun onInfo(t: EngineTab)
         fun onDownload(t: EngineTab, url: String, ua: String, disposition: String?, mime: String?)
+        /** appui long : type 0 = lien, 1 = image, 2 = vidéo, 3 = audio */
+        fun onContextMenu(t: EngineTab, linkUri: String?, srcUri: String?, type: Int, linkText: String?)
     }
 
     val sniffed = LinkedHashSet<String>()
     var info = JSONObject()
     var home = true
     var lastPrefetch = ""
+    var loading = false
 
     abstract val view: View
     abstract val url: String?
@@ -41,6 +44,9 @@ abstract class EngineTab(protected val host: Host) {
     abstract fun goForward()
     abstract fun reload()
     abstract fun destroy()
+    abstract fun stop()
+    /** vrai si la page est tout en haut (pour « tirer pour rafraîchir ») */
+    abstract fun atTop(): Boolean
     abstract fun userAgent(): String
     /** Relit la page (lecteur, sources…) puis appelle cb. */
     abstract fun inspect(cb: () -> Unit)
@@ -48,7 +54,7 @@ abstract class EngineTab(protected val host: Host) {
     abstract fun cookies(urls: List<String>, cb: (String) -> Unit)
     open fun applyConfig() {}
 
-    protected fun resetPage() { sniffed.clear(); info = JSONObject(); lastPrefetch = "" }
+    fun resetPage() { sniffed.clear(); info = JSONObject(); lastPrefetch = "" }
 
     companion object {
         const val DETECT_JS = """(function(){
@@ -120,6 +126,23 @@ class WebTab(ctx: Context, host: Host) : EngineTab(host) {
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean = false
         }
         web.setDownloadListener { u, ua, cd, mime, _ -> host.onDownload(tab, u, ua, cd, mime) }
+        // appui long sur un lien ou une image → menu contextuel
+        web.setOnLongClickListener {
+            val h = web.hitTestResult
+            when (h.type) {
+                WebView.HitTestResult.SRC_ANCHOR_TYPE -> { host.onContextMenu(tab, h.extra, null, 0, null); true }
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                    val img = h.extra
+                    val handler = android.os.Handler(android.os.Looper.getMainLooper()) { m ->
+                        host.onContextMenu(tab, m.data.getString("url"), img, 1, m.data.getString("title")); true
+                    }
+                    web.requestFocusNodeHref(handler.obtainMessage())
+                    true
+                }
+                WebView.HitTestResult.IMAGE_TYPE -> { host.onContextMenu(tab, null, h.extra, 1, null); true }
+                else -> false
+            }
+        }
     }
 
     override fun load(u: String) = web.loadUrl(u)
@@ -128,6 +151,8 @@ class WebTab(ctx: Context, host: Host) : EngineTab(host) {
     override fun goForward() { if (web.canGoForward()) web.goForward() }
     override fun reload() = web.reload()
     override fun destroy() = web.destroy()
+    override fun stop() = web.stopLoading()
+    override fun atTop(): Boolean = web.scrollY <= 0 && !web.canScrollVertically(-1)
     override fun userAgent(): String = web.settings.userAgentString ?: ""
 
     override fun inspect(cb: () -> Unit) {

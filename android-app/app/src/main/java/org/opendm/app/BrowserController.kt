@@ -51,6 +51,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
     private val adblockBtn: ImageButton = act.findViewById(R.id.btnAdblock)
     private val progress: ProgressBar = act.findViewById(R.id.webProgress)
     private val webHolder: FrameLayout = act.findViewById(R.id.webHolder)
+    private val swipe: androidx.swiperefreshlayout.widget.SwipeRefreshLayout = act.findViewById(R.id.swipeRefresh)
     private val homeView: ScrollView = act.findViewById(R.id.homeView)
     private val homeSearch: EditText = act.findViewById(R.id.homeSearch)
     private val shortcutsRow: LinearLayout = act.findViewById(R.id.shortcutsRow)
@@ -67,7 +68,23 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
     fun setup() {
         tabCount.setOnClickListener { showTabs() }
         act.findViewById<ImageButton>(R.id.btnHome).setOnClickListener { goHome() }
-        clearUrl.setOnClickListener { address.setText(""); address.requestFocus(); showKeyboard(address) }
+        // bouton à droite de l'adresse : → pendant la saisie, ✕ pendant le chargement, ↻ une fois chargé
+        clearUrl.setOnClickListener {
+            when {
+                address.hasFocus() -> open(address.text.toString())
+                !tab.home && tab.loading -> { tab.stop(); tab.loading = false; progress.visibility = View.INVISIBLE; updateUrlButton() }
+                else -> reload()
+            }
+        }
+        address.setOnFocusChangeListener { _, _ -> updateUrlButton() }
+        // tirer la page vers le bas pour rafraîchir
+        swipe.setColorSchemeColors(ContextCompat.getColor(act, R.color.accent))
+        swipe.setProgressBackgroundColorSchemeColor(ContextCompat.getColor(act, R.color.surface))
+        swipe.setOnChildScrollUpCallback { _, _ -> destroyed || tab.home || !tab.atTop() }
+        swipe.setOnRefreshListener {
+            reload()
+            App.main.postDelayed({ swipe.isRefreshing = false }, 1200)
+        }
         address.setOnEditorActionListener { _, id, _ ->
             if (id == EditorInfo.IME_ACTION_GO || id == EditorInfo.IME_ACTION_DONE) { open(address.text.toString()); true } else false
         }
@@ -129,11 +146,31 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
         tabCount.text = tabs.size.toString()
         progress.visibility = View.INVISIBLE
         updateFab()
+        updateUrlButton()
         saveTabs()
     }
 
-    fun newTab(url: String?) {
+    fun updateUrlButton() {
+        if (destroyed) return
+        val t = tab
+        when {
+            address.hasFocus() -> { clearUrl.visibility = View.VISIBLE; clearUrl.setImageResource(R.drawable.ic_arrow_forward); clearUrl.contentDescription = "Aller" }
+            t.home -> clearUrl.visibility = View.GONE
+            t.loading -> { clearUrl.visibility = View.VISIBLE; clearUrl.setImageResource(R.drawable.ic_close); clearUrl.contentDescription = "Arrêter le chargement" }
+            else -> { clearUrl.visibility = View.VISIBLE; clearUrl.setImageResource(R.drawable.ic_refresh); clearUrl.contentDescription = "Recharger" }
+        }
+    }
+
+    fun newTab(url: String?, background: Boolean = false) {
         val t = makeTab()
+        if (background) {
+            tabs.add(t)
+            if (!url.isNullOrBlank()) { t.home = false; t.load(url) }
+            tabCount.text = tabs.size.toString()
+            saveTabs()
+            act.toast("Ouvert dans un nouvel onglet")
+            return
+        }
         tabs.add(t)
         current = tabs.size - 1
         if (!url.isNullOrBlank()) { t.home = false; t.load(url) }
@@ -201,6 +238,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
         homeSearch.setText("")
         hideKeyboard()
         updateFab()
+        updateUrlButton()
     }
 
     fun goHome() {
@@ -209,13 +247,21 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
         address.setText("")
         buildRecent()
         updateFab()
+        updateUrlButton()
         saveTabs()
     }
 
     fun canGoBack(): Boolean = !tab.home && tab.canGoBack()
     fun goBack() = tab.goBack()
     fun isHome(): Boolean = tab.home
-    fun reload() { if (!tab.home) tab.reload() }
+    fun reload() {
+        if (tab.home) return
+        // nouvelle capture : on oublie les vidéos repérées et les analyses précédentes
+        tab.resetPage()
+        Probe.invalidateAll()
+        updateFab()
+        tab.reload()
+    }
     fun forward() { if (!tab.home) tab.goForward() }
     private var destroyed = false
     fun destroyAll() { saveTabs(); destroyed = true; tabs.forEach { t -> t.destroy() } }
@@ -289,6 +335,8 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
     }
 
     override fun onPageFinished(t: EngineTab, url: String) {
+        t.loading = false
+        if (t === tab) { updateUrlButton(); swipe.isRefreshing = false }
         if (t === tab && !address.hasFocus() && !t.home) address.setText(url)
         recordRecent(url, t.title)
         if (t === tab) inspect(null)
@@ -296,14 +344,73 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
     }
 
     override fun onProgress(t: EngineTab, p: Int) {
+        t.loading = p in 1..99
         if (t !== tab) return
         progress.progress = p
         progress.visibility = if (p >= 100 || t.home) View.INVISIBLE else View.VISIBLE
+        if (p >= 100) swipe.isRefreshing = false
+        updateUrlButton()
     }
 
     override fun onMedia(t: EngineTab, url: String) {
         if (url.isBlank() || AdBlock.isAdMedia(url)) return
         if (t.sniffed.size < 40 && t.sniffed.add(url) && t === tab) updateFab()
+    }
+
+    override fun onContextMenu(t: EngineTab, linkUri: String?, srcUri: String?, type: Int, linkText: String?) {
+        val page = t.url ?: ""
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+        val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        fun add(label: String, a: () -> Unit) { labels.add(label); actions.add(a) }
+        fun share(u: String) {
+            act.startActivity(android.content.Intent.createChooser(
+                android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, u), "Partager le lien"))
+        }
+        if (!linkUri.isNullOrBlank()) {
+            add("Ouvrir le lien dans un nouvel onglet") { newTab(linkUri) }
+            add("Ouvrir le lien en arrière-plan") { newTab(linkUri, background = true) }
+            add("Copier le lien") { cm.setPrimaryClip(android.content.ClipData.newPlainText("lien", linkUri)); act.toast("Lien copié") }
+            if (!linkText.isNullOrBlank()) add("Copier le texte du lien") { cm.setPrimaryClip(android.content.ClipData.newPlainText("texte", linkText)); act.toast("Texte copié") }
+            add("Télécharger la cible du lien") {
+                t.cookies(listOf(page, linkUri)) { ck -> act.openFormatSheet(linkUri, page, t.userAgent(), ck, linkText ?: "", emptyList()) }
+            }
+            add("Partager le lien") { share(linkUri) }
+        }
+        if (!srcUri.isNullOrBlank()) {
+            when (type) {
+                1 -> {
+                    add("Ouvrir l'image dans un nouvel onglet") { newTab(srcUri) }
+                    add("Télécharger l'image") { downloadFile(srcUri, page, t.userAgent()) }
+                    add("Copier l'adresse de l'image") { cm.setPrimaryClip(android.content.ClipData.newPlainText("image", srcUri)); act.toast("Adresse copiée") }
+                }
+                2, 3 -> add(if (type == 2) "Télécharger la vidéo" else "Télécharger l'audio") {
+                    t.cookies(listOf(page, srcUri)) { ck -> act.openFormatSheet(srcUri, page, t.userAgent(), ck, t.title ?: "", emptyList()) }
+                }
+            }
+        }
+        if (labels.isEmpty()) return
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(act)
+            .setTitle(linkUri ?: srcUri)
+            .setItems(labels.toTypedArray()) { _, which -> actions[which]() }
+            .show()
+    }
+
+    /** Téléchargement simple d'un fichier (image…) avec le gestionnaire d'Android. */
+    private fun downloadFile(url: String, referer: String, ua: String) {
+        try {
+            val name = URLUtil.guessFileName(url, null, null)
+            val req = android.app.DownloadManager.Request(Uri.parse(url))
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "NOD/$name")
+                .addRequestHeader("User-Agent", ua)
+            if (referer.isNotBlank()) req.addRequestHeader("Referer", referer)
+            CookieManager.getInstance().getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
+            (act.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager).enqueue(req)
+            act.toast("Image enregistrée dans Téléchargements/NOD")
+        } catch (e: Exception) {
+            act.toast("Téléchargement impossible : " + (e.message ?: ""))
+        }
     }
 
     override fun onInfo(t: EngineTab) { if (t === tab) updateFab() }
