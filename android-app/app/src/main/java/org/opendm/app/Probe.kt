@@ -56,8 +56,9 @@ object Probe {
         var error: String? = null
         try {
             Engine.ensureInit(app)
-            val info = YoutubeDL.getInstance().getInfo(baseRequest(app, target, referer, ua, cookies))
-            val opts = optionsFrom(info, target)
+            val yt = Links.youtube(target)
+            val info = YoutubeDL.getInstance().getInfo(baseRequest(app, yt, referer, ua, cookies))
+            val opts = optionsFrom(info, yt)
             if (opts.isNotEmpty()) {
                 return Result(Titles.best(info.title, titleHint), info.thumbnail ?: "", info.duration, opts, null)
             }

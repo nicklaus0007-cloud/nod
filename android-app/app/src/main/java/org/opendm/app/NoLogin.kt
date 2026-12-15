@@ -25,12 +25,7 @@ object Links {
     fun clean(raw: String): String {
         val u = try { Uri.parse(raw) } catch (_: Exception) { return raw }
         val host = u.host?.lowercase() ?: return raw
-        if (host.contains("youtube.") || host.contains("youtu.be")) {
-            // YouTube : garder v= et list= uniquement
-            val b = u.buildUpon().clearQuery()
-            u.getQueryParameter("v")?.let { b.appendQueryParameter("v", it) }
-            return b.build().toString()
-        }
+        if (host.contains("youtube.") || host.contains("youtu.be")) return youtube(raw)
         if (u.query.isNullOrBlank()) return raw
         val b = u.buildUpon().clearQuery()
         for (k in u.queryParameterNames) {
@@ -38,6 +33,34 @@ object Links {
             u.getQueryParameters(k).forEach { v -> b.appendQueryParameter(k, v) }
         }
         return b.build().toString()
+    }
+
+    /**
+     * YouTube : renvoie l'adresse de la vidéo seule (watch?v=ID), y compris depuis
+     * un lien de playlist « Mix » (list=RD…), youtu.be, shorts ou live.
+     * Les vraies playlists (sans vidéo identifiable) sont laissées telles quelles.
+     */
+    fun youtube(raw: String): String {
+        val u = try { Uri.parse(raw) } catch (_: Exception) { return raw }
+        val host = u.host?.lowercase() ?: return raw
+        if (!host.contains("youtube.") && !host.contains("youtu.be")) return raw
+        val idRe = Regex("^[\\w-]{11}$")
+        var id = u.getQueryParameter("v")
+        if (id == null && host.contains("youtu.be")) id = u.pathSegments.firstOrNull()
+        if (id == null) {
+            val segs = u.pathSegments
+            val i = segs.indexOfFirst { it == "shorts" || it == "live" || it == "embed" || it == "v" }
+            if (i >= 0 && i + 1 < segs.size) id = segs[i + 1]
+        }
+        if (id == null) {
+            // playlist Mix : list=RD + identifiant de la vidéo de départ
+            val list = u.getQueryParameter("list") ?: ""
+            if (list.startsWith("RD") && list.length >= 13) {
+                val cand = list.takeLast(11)
+                if (idRe.matches(cand)) id = cand
+            }
+        }
+        return if (id != null && idRe.matches(id)) "https://www.youtube.com/watch?v=$id" else raw
     }
 
     fun isInstagram(u: String) = Regex("(^|\\.)instagram\\.com/", RegexOption.IGNORE_CASE).containsMatchIn(u)

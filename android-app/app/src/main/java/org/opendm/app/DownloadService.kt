@@ -289,7 +289,8 @@ class DownloadService : Service() {
             s.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").replace(Regex("\\s+"), " ").trim().take(120).replace("%", "%%")
 
         fun buildRequest(item: DlItem, outDir: File, cookieFile: File?, turbo: Boolean): YoutubeDLRequest {
-            val r = YoutubeDLRequest(item.url)
+            // YouTube : jamais l'adresse d'une playlist Mix (refusée) quand on veut une seule vidéo
+            val r = YoutubeDLRequest(if (item.playlist) item.url else Links.youtube(item.url))
             // nom du fichier : nom choisi, sinon titre de la vidéo / de la page, sinon titre donné par le moteur
             val known = if (item.customName.isNotBlank()) item.customName else Titles.clean(item.title)
             val name = if (!item.playlist && !Titles.looksLikeId(known)) safeName(known).take(100) else "%(title).80B"

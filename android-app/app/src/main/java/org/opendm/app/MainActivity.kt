@@ -99,6 +99,8 @@ class MainActivity : AppCompatActivity() {
         setupRecycler(findViewById(R.id.recyclerProgress), progressAdapter)
         setupRecycler(findViewById(R.id.recyclerDone), doneAdapter)
 
+        // toucher « Onglet » quand on y est déjà : ouvre / ferme le volet des onglets
+        bottomNav.setOnItemReselectedListener { mi -> if (mi.itemId == R.id.nav_browser) browser.toggleTabs() }
         bottomNav.setOnItemSelectedListener { mi ->
             showPage(
                 when (mi.itemId) {
@@ -113,6 +115,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    pageBrowser.visibility == View.VISIBLE && browser.isDrawerOpen() -> browser.closeDrawer()
                     pageBrowser.visibility != View.VISIBLE -> bottomNav.selectedItemId = R.id.nav_browser
                     browser.canGoBack() -> browser.goBack()
                     !browser.isHome() -> browser.goHome()

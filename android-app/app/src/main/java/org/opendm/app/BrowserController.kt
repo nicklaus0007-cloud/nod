@@ -67,6 +67,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
 
     fun setup() {
         tabCount.setOnClickListener { showTabs() }
+        setupDrawer()
         act.findViewById<ImageButton>(R.id.btnHome).setOnClickListener { goHome() }
         // bouton à droite de l'adresse : → pendant la saisie, ✕ pendant le chargement, ↻ une fois chargé
         clearUrl.setOnClickListener {
@@ -186,40 +187,58 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
         showCurrent()
     }
 
-    private fun showTabs() {
-        val dlg = BottomSheetDialog(act)
-        val v = LayoutInflater.from(act).inflate(R.layout.sheet_tabs, null)
-        val list = v.findViewById<LinearLayout>(R.id.tabsList)
-        fun fill() {
-            list.removeAllViews()
-            tabs.forEachIndexed { i, t ->
-                val row = LayoutInflater.from(act).inflate(R.layout.item_tab, list, false)
-                val url = if (t.home) "" else (t.url ?: "")
-                row.findViewById<TextView>(R.id.tabTitle).text = if (t.home) "Accueil" else (t.title ?: url)
-                row.findViewById<TextView>(R.id.tabUrl).text = if (t.home) "Nouvel onglet" else url
-                val host = Uri.parse(url).host
-                val icon = row.findViewById<ImageView>(R.id.tabIcon)
-                if (host != null) Thumbs.load(icon, "fav:$host") { Thumbs.url(Thumbs.favicon(host)) } else icon.setImageResource(R.drawable.ic_home)
-                if (i == current) row.setBackgroundColor(ContextCompat.getColor(act, R.color.pill))
-                row.setOnClickListener { current = i; showCurrent(); dlg.dismiss() }
-                row.findViewById<ImageButton>(R.id.tabClose).setOnClickListener {
-                    closeTab(i)
-                    fill()
-                }
-                list.addView(row)
-            }
-        }
-        fill()
-        v.findViewById<MaterialButton>(R.id.btnNewTab).setOnClickListener { newTab(null); dlg.dismiss() }
-        v.findViewById<MaterialButton>(R.id.btnCloseOthers).setOnClickListener {
+    // ---------------- Volet des onglets (coulisse depuis la gauche) ----------------
+
+    private val drawer: androidx.drawerlayout.widget.DrawerLayout = act.findViewById(R.id.pageBrowser)
+    private val drawerList: LinearLayout = act.findViewById(R.id.drawerTabsList)
+    private var drawerReady = false
+
+    private fun setupDrawer() {
+        drawerReady = true
+        drawer.setScrimColor(0x99000000.toInt())
+        act.findViewById<MaterialButton>(R.id.btnDrawerNewTab).setOnClickListener { newTab(null); closeDrawer() }
+        act.findViewById<MaterialButton>(R.id.btnDrawerBack).setOnClickListener { if (canGoBack()) goBack(); closeDrawer() }
+        act.findViewById<MaterialButton>(R.id.btnDrawerForward).setOnClickListener { forward(); closeDrawer() }
+        act.findViewById<MaterialButton>(R.id.btnDrawerCloseOthers).setOnClickListener {
             val keep = tab
             tabs.filter { t -> t !== keep }.forEach { t -> t.destroy() }
             tabs.clear(); tabs.add(keep); current = 0
-            showCurrent(); dlg.dismiss()
+            showCurrent(); fillDrawer()
         }
-        dlg.setContentView(v)
-        dlg.show()
+        drawer.addDrawerListener(object : androidx.drawerlayout.widget.DrawerLayout.SimpleDrawerListener() {
+            override fun onDrawerOpened(drawerView: View) { fillDrawer() }
+        })
     }
+
+    private fun fillDrawer() {
+        drawerList.removeAllViews()
+        tabs.forEachIndexed { i, t ->
+            val row = LayoutInflater.from(act).inflate(R.layout.item_tab, drawerList, false)
+            val url = if (t.home) "" else (t.url ?: "")
+            row.findViewById<TextView>(R.id.tabTitle).text = if (t.home) "Accueil" else (t.title ?: url)
+            row.findViewById<TextView>(R.id.tabUrl).text = if (t.home) "Nouvel onglet" else url
+            val host = Uri.parse(url).host
+            val icon = row.findViewById<ImageView>(R.id.tabIcon)
+            if (host != null) Thumbs.load(icon, "fav:$host") { Thumbs.url(Thumbs.favicon(host)) } else icon.setImageResource(R.drawable.ic_home)
+            if (i == current) row.backgroundTintList = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(act, R.color.pill))
+            row.findViewById<TextView>(R.id.tabTitle).setTypeface(null, if (i == current) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            row.setOnClickListener { current = i; showCurrent(); closeDrawer() }
+            row.findViewById<ImageButton>(R.id.tabClose).setOnClickListener { closeTab(i); fillDrawer() }
+            drawerList.addView(row)
+        }
+        act.findViewById<MaterialButton>(R.id.btnDrawerBack).isEnabled = canGoBack()
+        act.findViewById<MaterialButton>(R.id.btnDrawerForward).isEnabled = !tab.home
+    }
+
+    private fun showTabs() {
+        if (!drawerReady) setupDrawer()
+        fillDrawer()
+        drawer.openDrawer(androidx.core.view.GravityCompat.START)
+    }
+
+    fun toggleTabs() { if (isDrawerOpen()) closeDrawer() else showTabs() }
+    fun isDrawerOpen(): Boolean = drawer.isDrawerOpen(androidx.core.view.GravityCompat.START)
+    fun closeDrawer() = drawer.closeDrawer(androidx.core.view.GravityCompat.START)
 
     // ---------------- Navigation ----------------
 
@@ -447,7 +466,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
         val href = t.info.optString("href").ifBlank { t.url ?: "" }
         val vid = t.info.optString("vid")
         if (vid.isNotBlank() && href.contains("youtube.com")) return "https://www.youtube.com/watch?v=$vid"
-        return href.substringBefore('#').ifBlank { href }
+        return Links.youtube(href.substringBefore('#').ifBlank { href })
     }
 
     private fun streams(t: EngineTab): List<String> = (pageSrcs(t) + t.sniffed.toList()).distinct()
