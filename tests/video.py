@@ -1,0 +1,89 @@
+"""Teste uniquement la copie temporaire de l'exécutable Windows livré."""
+import hashlib
+import http.server
+import json
+import pathlib
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import sys
+import urllib.request
+
+def api(path, **body):
+    req = urllib.request.Request(base + path, json.dumps(body).encode() if body else None,
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=90) as res:
+        return json.load(res)
+
+
+def wait_end(key):
+    for _ in range(240):
+        task = next(t for t in api("downloads") if t["id"] == key)
+        if task["stage"] in ("failed", "completed"):
+            print(task["filename"], task["stage"], task["needs_refresh"], flush=True)
+            return task
+        time.sleep(0.5)
+    raise TimeoutError()
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    root = pathlib.Path(tmp)
+    exe = root / "OpenDM-Test.exe"
+    shutil.copyfile(sys.argv[1], exe)
+    (root / "portable.txt").touch()
+    store = root / "opendm-data"
+    store.mkdir()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    base = f"http://127.0.0.1:{port}/api/"
+    cfg = dict(download_dir=str(root), temp_dir=str(store / "parts"), default_segments=8,
+               max_concurrent_downloads=2, bridge_port=port, overlay_position="top-right",
+               overlay_remember_position=True, intercept_extensions=[])
+    (store / "config.json").write_text(json.dumps(cfg))
+    app = subprocess.Popen([exe], cwd=root)
+    try:
+        for _ in range(45):
+            try:
+                if api("config")["download_dir"] == str(root):
+                    break
+            except OSError:
+                time.sleep(1)
+        else:
+            raise TimeoutError("Démarrage du pont local")
+        from functools import partial
+        class Media(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+        media = root / "input"
+        media.mkdir()
+        video = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(Media, directory=str(media)))
+        threading.Thread(target=video.serve_forever, daemon=True).start()
+        for kind in ("mpegts", "fmp4"):
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+                "-f", "lavfi", "-i", "sine=frequency=440", "-t", "8", "-c:v", "libx264",
+                "-preset", "ultrafast", "-g", "24", "-c:a", "aac", "-hls_time", "1",
+                "-hls_list_size", "0", "-hls_segment_type", kind, kind + ".m3u8"], cwd=media, check=True)
+            link = f"http://127.0.0.1:{video.server_port}/{kind}.m3u8"
+            for ext in ("mkv", "ts", "mp4"):
+                fmt = "best" if ext == "ts" else "bestvideo+bestaudio/best"
+                task = api("downloads", url=link, filename=kind+"."+ext, target_container=ext, format_id=fmt)
+                done = wait_end(task["id"])
+                assert done["stage"] == "completed", done["error"]
+                result = pathlib.Path(done["output_path"])
+                info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+                    "format=format_name,duration:stream=codec_type", "-of", "json", result]))
+                print(info["format"], flush=True)
+                assert {"mkv":"matroska","ts":"mpegts","mp4":"mp4"}[ext] in info["format"]["format_name"]
+                assert abs(float(info["format"]["duration"]) - 8) < 0.3
+                assert {"video", "audio"} <= {s["codec_type"] for s in info["streams"]}
+                assert hashlib.sha256(result.read_bytes()).hexdigest() == done["sha256"]
+                subprocess.run(["ffmpeg","-v","error","-xerror","-i",result,"-f","null","-"],check=True)
+        video.shutdown()
+        print("6 fichiers vérifiés et décodés", flush=True)
+    finally:
+        app.terminate()
+        app.wait()

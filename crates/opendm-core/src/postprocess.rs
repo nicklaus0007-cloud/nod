@@ -38,8 +38,12 @@ pub async fn compute_sha256(path: &Path) -> Result<String> {
 
 /// Ensures we do not silently overwrite an existing file by appending ` (1)`, ` (2)`, etc.
 pub fn unique_output_path(dir: &Path, filename: &str) -> PathBuf {
+    available_output_path(dir, filename, |_| false)
+}
+
+pub fn available_output_path(dir: &Path, filename: &str, reserved: impl Fn(&Path) -> bool) -> PathBuf {
     let candidate = dir.join(filename);
-    if !candidate.exists() {
+    if !candidate.exists() && !reserved(&candidate) {
         return candidate;
     }
 
@@ -53,17 +57,27 @@ pub fn unique_output_path(dir: &Path, filename: &str) -> PathBuf {
             None => format!("{stem} ({idx})"),
         };
         let next = dir.join(numbered);
-        if !next.exists() {
+        if !next.exists() && !reserved(&next) {
             return next;
         }
     }
-    candidate
+    dir.join(format!("{}-{filename}", uuid::Uuid::new_v4()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn queued_names_and_existing_files_are_reserved() {
+        let dir = tempdir().unwrap();
+        let original = dir.path().join("film.mkv");
+        std::fs::write(&original, b"existing").unwrap();
+        let queued = dir.path().join("film (1).mkv");
+        let next = available_output_path(dir.path(), "film.mkv", |p| p == queued.as_path());
+        assert_eq!(next, dir.path().join("film (2).mkv"));
+    }
 
     #[tokio::test]
     async fn test_compute_sha256() {

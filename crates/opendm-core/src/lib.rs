@@ -68,6 +68,8 @@ impl OpenDmEngine {
         }
 
         let client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .read_timeout(std::time::Duration::from_secs(60))
             .user_agent("OpenDM/0.1 (Multi-Segment Download Manager)")
             .build()?;
 
@@ -218,7 +220,16 @@ impl OpenDmEngine {
             .unwrap_or_else(|| PathBuf::from(&cfg.download_dir));
         tokio::fs::create_dir_all(&output_dir).await?;
 
-        let output_path = postprocess::unique_output_path(&output_dir, &filename);
+        // Reserve a destination while holding the same lock used for insertion.
+        let mut tasks = self.tasks.write().await;
+        let output_path = postprocess::available_output_path(&output_dir, &filename, |path| {
+            tasks.values().any(|t| {
+                !matches!(t.stage, DownloadStage::Completed | DownloadStage::Canceled)
+                    && t.output_path.eq_ignore_ascii_case(path.to_string_lossy().as_ref())
+            })
+        });
+        let filename = output_path.file_name().and_then(|s| s.to_str())
+            .unwrap_or(&filename).to_owned();
         let category = detector::categorize_filename(&filename, &probe.content_type);
         let segments = req.segments.unwrap_or(cfg.default_segments).max(1);
 
@@ -268,7 +279,8 @@ impl OpenDmEngine {
             needs_refresh: false,
         };
 
-        self.tasks.write().await.insert(id, task.clone());
+        tasks.insert(id, task.clone());
+        drop(tasks);
         let _ = self.history.upsert(&task);
 
         if !is_scheduled && !start_paused {
@@ -355,6 +367,7 @@ impl OpenDmEngine {
 
                 match dl_res {
                     Ok(part_paths) => {
+                        if self.is_paused_or_canceled(id).await { return; }
                         self.set_stage(id, DownloadStage::AssemblingAndMuxing).await;
                         let sha = match muxer::assemble_parts(&part_paths, &output_path).await {
                             Ok(digest) => digest,
@@ -367,6 +380,7 @@ impl OpenDmEngine {
                         self.set_stage(id, DownloadStage::PostProcessing).await;
                         match postprocess::finalize_download(&part_paths, &output_path).await {
                             Ok(final_size) => {
+                                let _ = tokio::fs::remove_file(temp_prefix.with_extension("validator")).await;
                                 // Petit fichier texte à la place du média : le serveur a renvoyé
                                 // un message d'erreur (lien expiré, « error_wrong_ip »…).
                                 if let Some(text) =
@@ -579,9 +593,9 @@ impl OpenDmEngine {
         segs: Option<Vec<models::SegmentProgress>>,
     ) {
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
-            if matches!(
+            if !matches!(
                 t.stage,
-                DownloadStage::Paused | DownloadStage::Completed | DownloadStage::Canceled
+                DownloadStage::DownloadingFile | DownloadStage::ProcessingStream
             ) {
                 return;
             }

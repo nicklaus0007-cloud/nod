@@ -473,7 +473,7 @@ fn parse_yt_dlp_progress(line: &str) -> Option<(u64, Option<u64>, u64)> {
     let total_bytes = line
         .split(" of ")
         .nth(1)
-        .and_then(|s| s.trim_start_matches('~').split_whitespace().next())
+        .and_then(|s| s.trim_start().trim_start_matches('~').split_whitespace().next())
         .and_then(parse_human_size);
 
     let speed_bps = line
@@ -515,6 +515,12 @@ fn parse_human_size(s: &str) -> Option<u64> {
 #[cfg(test)]
 mod curate_tests {
     use super::*;
+
+    #[test]
+    fn estimated_hls_progress() {
+        let p = parse_yt_dlp_progress("[download] 50.0% of    ~ 2.00MiB at 1.00MiB/s ETA 00:01");
+        assert_eq!(p, Some((1048576, Some(2097152), 1048576)));
+    }
 
     fn fmt(id: &str, ext: &str, res: Option<&str>, v: bool, a: bool, size: Option<u64>) -> FormatOption {
         FormatOption {
@@ -633,7 +639,7 @@ impl YtDlpJob<'_> {
         // HLS / DASH : plusieurs morceaux en parallèle au lieu d'un par un.
         cmd.args(["--concurrent-fragments", "16", "--abort-on-unavailable-fragments"]);
         let container = self.target_container.unwrap_or("").to_ascii_lowercase();
-        let staged = matches!(container.as_str(), "mkv" | "ts");
+        let staged = matches!(container.as_str(), "mp4" | "webm" | "mkv" | "ts");
         let work = self.output_path.with_file_name(format!(".opendm-{}", self.task_id));
         let template = if staged {
             std::fs::create_dir_all(&work).map_err(|e| RunError::Other(e.into()))?;
@@ -664,11 +670,8 @@ impl YtDlpJob<'_> {
                 "mp3" | "m4a" | "opus" | "flac" => {
                     cmd.args(["-x", "--audio-format", container]);
                 }
-                "mkv" => {
-                    cmd.args(["--merge-output-format", "mkv", "--remux-video", "mkv"]);
-                }
-                "mp4" | "webm" => {
-                    cmd.args(["--merge-output-format", container]);
+                "mp4" | "webm" | "mkv" => {
+                    cmd.args(["--merge-output-format", container, "--remux-video", container]);
                 }
                 // La source HLS peut aussi contenir du MP4 fragmenté.
                 "ts" => {
@@ -753,6 +756,10 @@ impl YtDlpJob<'_> {
                     if !result.status.success() {
                         return Err(RunError::Other(anyhow!("Export TS : {}", String::from_utf8_lossy(&result.stderr))));
                     }
+                }
+                let metadata = tokio::fs::metadata(&ready).await.map_err(|e| RunError::Other(e.into()))?;
+                if !metadata.is_file() || metadata.len() == 0 {
+                    return Err(RunError::Other(anyhow!("Fichier multimédia absent ou vide")));
                 }
                 if self.output_path.exists() {
                     return Err(RunError::Other(anyhow!("Le fichier de destination existe déjà")));

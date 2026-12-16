@@ -34,6 +34,16 @@ jobs:
           python tests/portable.py
           if ($LASTEXITCODE) { exit 1 }
           Get-FileHash opendm-app.exe | Format-List
+      - name: Validate media containers, duration, audio and video
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check yt-dlp
+          if ($LASTEXITCODE) { exit 1 }
+          if (!(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          python tests/video.py opendm-app.exe
       - uses: actions/upload-artifact@v4
         with:
           name: OpenDM-Windows-validated

@@ -344,7 +344,7 @@ async fn download_segment(
     loop {
         tokio::select! {
             changed = cancel_rx.changed() => {
-                if changed.is_ok() && *cancel_rx.borrow() {
+                if changed.is_err() || *cancel_rx.borrow() {
                     file.flush().await?;
                     return Err(anyhow!("Téléchargement mis en pause ou annulé"));
                 }
@@ -399,6 +399,9 @@ where
         return Err(http_status_error(resp.status()));
     }
 
+    if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(anyhow!("Réponse partielle inattendue pour le fichier entier"));
+    }
     let total = total_bytes.or_else(|| resp.content_length());
     let mut file = File::create(part_path).await?;
     let mut stream = resp.bytes_stream();
@@ -409,7 +412,7 @@ where
     loop {
         tokio::select! {
             changed = cancel_rx.changed() => {
-                if changed.is_ok() && *cancel_rx.borrow() {
+                if changed.is_err() || *cancel_rx.borrow() {
                     file.flush().await?;
                     return Err(anyhow!("Téléchargement mis en pause ou annulé"));
                 }

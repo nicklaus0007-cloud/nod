@@ -34,9 +34,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
         if requested:
             a, b = map(int, requested.split("=")[1].split("-"))
+            if "wrong" in self.path:
+                a = a + 1
             self.send_header("Content-Range", f"bytes {a}-{b}/{len(data)}")
             data = data[a:b+1]
         self.send_header("Content-Length", str(len(data)))
+        if self.path == "/truncated.bin" and body:
+            data = data[:4096]
         self.send_header("Content-Type", "application/octet-stream")
         self.end_headers()
         if body:
@@ -104,6 +108,17 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                       dest.exists() and dest.read_bytes() == payload, flush=True)
                 assert state["stage"] == "completed" and dest.read_bytes() == payload
                 assert state["sha256"] == hashlib.sha256(payload).hexdigest()
+            wrong = api("downloads", url=url+"ranges-wrong.bin", filename="ranges-wrong.bin", segments=8)
+            failed = wait_end(wrong["id"])
+            assert failed["stage"] == "failed"
+            assert not pathlib.Path(failed["output_path"]).exists()
+            short = api("downloads", url=url+"truncated.bin", filename="truncated.bin")
+            failed = wait_end(short["id"])
+            assert failed["stage"] == "failed"
+            assert not pathlib.Path(failed["output_path"]).exists()
+            pending = [api("downloads", url=url+"ok.txt", filename="same.txt", start_paused=True)
+                       for _ in range(2)]
+            assert pending[0]["output_path"] != pending[1]["output_path"]
             sys.exit(0)
         for name in ("ok.txt", "expired.mp4"):
             key = api("downloads", url=url + name, filename=name)["id"]
