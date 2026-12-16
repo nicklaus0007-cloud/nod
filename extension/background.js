@@ -105,18 +105,30 @@ async function maybeRefreshExpired(tabId, mediaUrl, details) {
       (task.referrer && frameUrl && sansFragment(task.referrer) === sansFragment(frameUrl)) ||
       (task.referrer && sansFragment(task.referrer) === sansFragment(tabUrl));
     if (!samePage) continue;
+    // A replay can load an advert or a different episode before the desired media.
+    const original = new URL(task.url);
+    const candidate = new URL(mediaUrl);
+    if (original.pathname !== candidate.pathname) continue;
+    if (original.origin !== candidate.origin) continue;
     recentlyRefreshed.set(task.id, Date.now());
-    const res = await fetch(`${OPENDM_URL}/api/downloads/${task.id}/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url: mediaUrl,
-        referrer: frameUrl || task.referrer || tabUrl,
-        user_agent: navigator.userAgent,
-        cookies: await getCookieHeader(mediaUrl),
-      }),
-    });
-    if (res.ok) wantedCache.at = 0;
+    try {
+      const res = await fetch(`${OPENDM_URL}/api/downloads/${task.id}/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: mediaUrl,
+          referrer: frameUrl || task.referrer || tabUrl,
+          user_agent: navigator.userAgent,
+          cookies: await getCookieHeader(mediaUrl),
+        }),
+      });
+      if (!res.ok) recentlyRefreshed.delete(task.id);
+    } catch (error) {
+      recentlyRefreshed.delete(task.id);
+      throw error;
+    } finally {
+      wantedCache.at = 0;
+    }
     return;
   }
 }
@@ -126,6 +138,7 @@ ext.webRequest.onBeforeRequest.addListener(
     if (details.tabId < 0) return;
     // Nouvelle page dans l'onglet : on oublie les flux de la page précédente.
     if (details.type === "main_frame") {
+      wantedCache.at = 0;
       detectedMediaByTab.delete(details.tabId);
       mediaCandidatesByTab.delete(details.tabId);
       return;
@@ -210,14 +223,14 @@ ext.downloads.onCreated.addListener(async (item) => {
   if (!matchesInterceptExtension(item, allowed)) return;
 
     try {
-      await ext.downloads.cancel(item.id);
-      await ext.downloads.erase({ id: item.id });
       await sendToOpenDm({
         url: item.url,
         filename: item.filename || undefined,
         referrer: item.referrer || undefined,
         user_agent: navigator.userAgent,
       });
+      await ext.downloads.cancel(item.id);
+      await ext.downloads.erase({ id: item.id });
     } catch (err) {
       console.warn("OpenDM intercept fallback:", err);
     }

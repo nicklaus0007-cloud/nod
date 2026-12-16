@@ -149,6 +149,7 @@ pub async fn probe_url_with(
             mime_type: Some("video/mp4".to_string()),
             total_bytes: None,
             supports_ranges: false,
+            validator: None,
             title: None,
             thumbnail: None,
             duration_seconds: None,
@@ -228,6 +229,12 @@ pub async fn probe_url_with(
         mime_type,
         total_bytes,
         supports_ranges,
+        validator: headers.as_ref().and_then(|h| {
+            h.get(reqwest::header::ETAG)
+                .filter(|v| v.as_bytes().starts_with(b"\""))
+                .or_else(|| h.get(reqwest::header::LAST_MODIFIED))
+                .and_then(|v| v.to_str().ok()).map(str::to_owned)
+        }),
         title: None,
         thumbnail: None,
         duration_seconds: None,

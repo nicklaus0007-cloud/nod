@@ -165,6 +165,7 @@ fn parse_yt_dlp_json(url: &str, info: &Value) -> Result<ProbeResult> {
         mime_type: Some(format!("video/{ext}")),
         total_bytes: None,
         supports_ranges: false,
+        validator: None,
         title,
         thumbnail,
         duration_seconds,
@@ -365,6 +366,7 @@ pub fn default_fallback_formats() -> Vec<FormatOption> {
 pub async fn download_stream<F>(
     url: &str,
     output_path: &Path,
+    task_id: uuid::Uuid,
     format_id: Option<&str>,
     target_container: Option<&str>,
     referrer: Option<&str>,
@@ -416,6 +418,7 @@ where
     let cookies = cookies_for_url(url, cookies);
 
     let job = YtDlpJob {
+        task_id,
         bin: &yt_dlp_path,
         url,
         output_path,
@@ -600,6 +603,7 @@ enum RunError {
 
 #[cfg(not(target_os = "android"))]
 struct YtDlpJob<'a> {
+    task_id: uuid::Uuid,
     bin: &'a Path,
     url: &'a str,
     output_path: &'a Path,
@@ -627,9 +631,19 @@ impl YtDlpJob<'_> {
         cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
         cmd.args(["--newline", "--no-playlist", "--encoding", "utf-8"]);
         // HLS / DASH : plusieurs morceaux en parallèle au lieu d'un par un.
-        cmd.args(["--concurrent-fragments", "16"]);
+        cmd.args(["--concurrent-fragments", "16", "--abort-on-unavailable-fragments"]);
+        let container = self.target_container.unwrap_or("").to_ascii_lowercase();
+        let staged = matches!(container.as_str(), "mkv" | "ts");
+        let work = self.output_path.with_file_name(format!(".opendm-{}", self.task_id));
+        let template = if staged {
+            std::fs::create_dir_all(&work).map_err(|e| RunError::Other(e.into()))?;
+            let base = work.to_string_lossy().replace('%', "%%");
+            Path::new(&base).join(if container == "ts" { "video.source" } else { "video.%(ext)s" })
+        } else {
+            self.output_path.to_path_buf()
+        };
         cmd.args(["-f", self.fmt, "-o"])
-            .arg(self.output_path);
+            .arg(template);
         if let Some(r) = self.referrer {
             cmd.args(["--referer", r]);
         }
@@ -650,10 +664,13 @@ impl YtDlpJob<'_> {
                 "mp3" | "m4a" | "opus" | "flac" => {
                     cmd.args(["-x", "--audio-format", container]);
                 }
-                "mp4" | "mkv" | "webm" => {
+                "mkv" => {
+                    cmd.args(["--merge-output-format", "mkv", "--remux-video", "mkv"]);
+                }
+                "mp4" | "webm" => {
                     cmd.args(["--merge-output-format", container]);
                 }
-                // Flux d'origine, sans conversion : segments MPEG-TS du HLS mis bout à bout.
+                // La source HLS peut aussi contenir du MP4 fragmenté.
                 "ts" => {
                     cmd.arg("--hls-use-mpegts");
                 }
@@ -721,6 +738,31 @@ impl YtDlpJob<'_> {
 
         let status = child.wait().await.map_err(|e| RunError::Other(e.into()))?;
         if status.success() {
+            if staged {
+                let ready = work.join(format!("video.{container}"));
+                if container == "ts" {
+                    let source = work.join("video.source");
+                    let mut export = crate::tools::command(self.ffmpeg.unwrap_or(Path::new("ffmpeg")));
+                    export.kill_on_drop(true).args(["-v", "error", "-y", "-i"]).arg(&source)
+                        .args(["-map", "0:v", "-map", "0:a?", "-c", "copy", "-f", "mpegts"])
+                        .arg(&ready);
+                    let result = tokio::select! {
+                        _ = cancel_rx.changed() => return Err(RunError::Canceled),
+                        r = export.output() => r.map_err(|e| RunError::Other(e.into()))?,
+                    };
+                    if !result.status.success() {
+                        return Err(RunError::Other(anyhow!("Export TS : {}", String::from_utf8_lossy(&result.stderr))));
+                    }
+                }
+                if self.output_path.exists() {
+                    return Err(RunError::Other(anyhow!("Le fichier de destination existe déjà")));
+                }
+                tokio::fs::rename(&ready, self.output_path).await.map_err(|e| RunError::Other(e.into()))?;
+                if container == "ts" {
+                    let _ = tokio::fs::remove_file(work.join("video.source")).await;
+                }
+                let _ = tokio::fs::remove_dir(&work).await;
+            }
             return Ok(());
         }
         let stderr_lines = match stderr_task {

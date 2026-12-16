@@ -13,6 +13,7 @@ use tokio::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default)]
 pub struct RequestHeaders {
+    pub validator: Option<String>,
     pub referrer: Option<String>,
     pub user_agent: Option<String>,
     pub cookies: Option<String>,
@@ -41,6 +42,9 @@ fn status_label(code: u8) -> String {
 
 /// Computes byte ranges for `segments` concurrent connections.
 pub fn plan_segments(total_bytes: u64, segments: u8, temp_prefix: &Path) -> Vec<SegmentSpec> {
+    if total_bytes == 0 {
+        return Vec::new();
+    }
     let count = segments.max(1) as u64;
     let effective = count.min(total_bytes.max(1)) as u8;
     let chunk_size = total_bytes / (effective as u64);
@@ -53,7 +57,7 @@ pub fn plan_segments(total_bytes: u64, segments: u8, temp_prefix: &Path) -> Vec<
         } else {
             ((i as u64) + 1) * chunk_size - 1
         };
-        let part_path = PathBuf::from(format!("{}.part{i}", temp_prefix.to_string_lossy()));
+        let part_path = PathBuf::from(format!("{}.{total_bytes}.{effective}.part{i}", temp_prefix.to_string_lossy()));
         specs.push(SegmentSpec {
             index: i,
             start,
@@ -86,37 +90,61 @@ where
     let use_multi =
         supports_ranges && total_bytes.map(|b| b > 1024 * 64).unwrap_or(false) && segments > 1;
 
+    let part_path = PathBuf::from(format!("{}.part0", temp_prefix.to_string_lossy()));
+    let single = |mut on_progress: F| {
+        let part_path = part_path.clone();
+        let headers = headers.clone();
+        let cancel_rx = cancel_rx.clone();
+        async move {
+            download_single_stream(
+                client,
+                url,
+                &part_path,
+                total_bytes,
+                bandwidth_limit_kbps,
+                headers,
+                cancel_rx,
+                move |dl, tot, spd| {
+                    let seg = vec![SegmentProgress {
+                        index: 1,
+                        start: 0,
+                        end: tot.unwrap_or(dl).saturating_sub(1),
+                        downloaded: dl,
+                        status: if tot.map(|t| dl >= t).unwrap_or(false) {
+                            "Terminé".to_string()
+                        } else {
+                            "Réception des données...".to_string()
+                        },
+                    }];
+                    on_progress(dl, tot, spd, seg);
+                },
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(vec![part_path])
+        }
+    };
     if !use_multi {
-        let part_path = PathBuf::from(format!("{}.part0", temp_prefix.to_string_lossy()));
-        download_single_stream(
-            client,
-            url,
-            &part_path,
-            total_bytes,
-            bandwidth_limit_kbps,
-            headers,
-            cancel_rx,
-            move |dl, tot, spd| {
-                let seg = vec![SegmentProgress {
-                    index: 1,
-                    start: 0,
-                    end: tot.unwrap_or(dl).saturating_sub(1),
-                    downloaded: dl,
-                    status: if tot.map(|t| dl >= t).unwrap_or(false) {
-                        "Terminé".to_string()
-                    } else {
-                        "Réception des données...".to_string()
-                    },
-                }];
-                on_progress(dl, tot, spd, seg);
-            },
-        )
-        .await?;
-        return Ok(vec![part_path]);
+        return single(on_progress).await;
     }
 
     let total = total_bytes.unwrap();
+    // Do not splice partial bytes from a previous representation into a new one.
     let specs = plan_segments(total, segments, temp_prefix);
+    let stamp = temp_prefix.with_extension("validator");
+    let identity = headers.validator.as_ref().map(|value| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(format!("{url}\n{value}\n{total}\n{segments}")))
+    });
+    let previous = tokio::fs::read_to_string(&stamp).await.ok();
+    if identity.is_none() || previous != identity {
+        for spec in &specs {
+            match tokio::fs::remove_file(&spec.part_path).await {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        tokio::fs::write(&stamp, identity.as_deref().unwrap_or("")).await?;
+    }
     let active_segments = specs.len().max(1) as u64;
     let per_seg_limit_bps = bandwidth_limit_kbps
         .filter(|&k| k > 0)
@@ -161,6 +189,7 @@ where
                 &client,
                 &url,
                 &spec,
+                total,
                 counter,
                 seg_counter,
                 seg_status,
@@ -177,63 +206,54 @@ where
     let reporter_specs = specs.clone();
     let reporter_seg_counters = seg_counters.clone();
     let reporter_seg_statuses = seg_statuses.clone();
-    let mut reporter_rx = cancel_rx.clone();
-    let reporter = tokio::spawn(async move {
-        let mut last_bytes = reporter_counter.load(Ordering::Relaxed);
-        let mut last_tick = Instant::now();
-        loop {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {
-                    let current = reporter_counter.load(Ordering::Relaxed);
-                    let elapsed = last_tick.elapsed().as_secs_f64().max(0.001);
-                    let delta = current.saturating_sub(last_bytes);
-                    let speed = ((delta as f64) / elapsed) as u64;
+    let mut last_bytes = reporter_counter.load(Ordering::Relaxed);
+    let mut last_tick = Instant::now();
+    let joined = futures_util::future::join_all(handles);
+    tokio::pin!(joined);
+    let results = loop {
+        tokio::select! {
+            results = &mut joined => break results,
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                let current = reporter_counter.load(Ordering::Relaxed);
+                let elapsed = last_tick.elapsed().as_secs_f64().max(0.001);
+                let delta = current.saturating_sub(last_bytes);
+                let speed = ((delta as f64) / elapsed) as u64;
 
-                    let seg_snapshot: Vec<SegmentProgress> = reporter_specs
-                        .iter()
-                        .enumerate()
-                        .map(|(i, s)| SegmentProgress {
-                            index: s.index + 1,
-                            start: s.start,
-                            end: s.end,
-                            downloaded: reporter_seg_counters[i].load(Ordering::Relaxed),
-                            status: status_label(reporter_seg_statuses[i].load(Ordering::Relaxed)),
-                        })
-                        .collect();
+                let seg_snapshot: Vec<SegmentProgress> = reporter_specs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| SegmentProgress {
+                        index: s.index + 1,
+                        start: s.start,
+                        end: s.end,
+                        downloaded: reporter_seg_counters[i].load(Ordering::Relaxed),
+                        status: status_label(reporter_seg_statuses[i].load(Ordering::Relaxed)),
+                    })
+                    .collect();
 
-                    on_progress(current, Some(total), speed, seg_snapshot);
-                    last_bytes = current;
-                    last_tick = Instant::now();
-                }
-                _ = reporter_rx.changed() => {
-                    if *reporter_rx.borrow() {
-                        break;
-                    }
-                }
+                on_progress(current, Some(total), speed, seg_snapshot);
+                last_bytes = current;
+                last_tick = Instant::now();
             }
         }
-    });
+    };
 
-    let mut first_err: Option<anyhow::Error> = None;
-    for h in handles {
-        match h.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
-            }
-            Err(e) => {
-                if first_err.is_none() {
-                    first_err = Some(anyhow!("Segment task panicked: {e}"));
-                }
-            }
+    let mut retry_single = false;
+    for result in results {
+        if matches!(result??, SegmentResult::RangeIgnored) {
+            retry_single = true;
         }
     }
-    reporter.abort();
-
-    if let Some(e) = first_err {
-        return Err(e);
+    if retry_single {
+        if *cancel_rx.borrow() {
+            return Err(anyhow!("Téléchargement mis en pause ou annulé"));
+        }
+        let result = single(on_progress).await?;
+        let _ = tokio::fs::remove_file(&stamp).await;
+        for path in part_paths {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        return Ok(result);
     }
 
     Ok(part_paths)
@@ -255,45 +275,64 @@ fn apply_headers(
     req
 }
 
+enum SegmentResult {
+    Done,
+    RangeIgnored,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn download_segment(
     client: &Client,
     url: &str,
     spec: &SegmentSpec,
+    total: u64,
     counter: Arc<AtomicU64>,
     seg_counter: Arc<AtomicU64>,
     seg_status: Arc<AtomicU8>,
     limit_bps: Option<u64>,
     headers: RequestHeaders,
     cancel_rx: &mut watch::Receiver<bool>,
-) -> Result<()> {
+) -> Result<SegmentResult> {
     let existing = tokio::fs::metadata(&spec.part_path)
         .await
         .map(|m| m.len())
         .unwrap_or(0);
 
     let segment_len = spec.end - spec.start + 1;
-    if existing >= segment_len {
+    if existing > segment_len {
+        return Err(anyhow!("Segment temporaire trop grand : {}", spec.index));
+    }
+    if existing == segment_len {
         seg_status.store(STATUS_DONE, Ordering::Relaxed);
-        return Ok(());
+        return Ok(SegmentResult::Done);
     }
 
     seg_status.store(STATUS_CONNECTING, Ordering::Relaxed);
     let range_start = spec.start + existing;
     let range_header = format!("bytes={range_start}-{}", spec.end);
 
-    let resp = apply_headers(client.get(url).header(RANGE, range_header), &headers)
+    let mut request = client.get(url).header(RANGE, range_header);
+    if let Some(value) = &headers.validator {
+        request = request.header(reqwest::header::IF_RANGE, value);
+    }
+    let resp = apply_headers(request, &headers)
         .send()
         .await?;
 
     if !resp.status().is_success() {
-        return Err(anyhow!(
-            "Segment {} HTTP error: {}",
-            spec.index,
-            resp.status()
-        ));
+        return Err(http_status_error(resp.status()));
     }
 
+    if resp.status() == reqwest::StatusCode::OK {
+        return Ok(SegmentResult::RangeIgnored);
+    }
+    let range = resp.headers().get(reqwest::header::CONTENT_RANGE)
+        .and_then(|h| h.to_str().ok()).unwrap_or("");
+    let expected = format!("bytes {range_start}-{}/{total}", spec.end);
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT || !range.eq_ignore_ascii_case(&expected) {
+        return Err(anyhow!("Plage HTTP incorrecte pour le segment {}", spec.index));
+    }
+    let mut remaining = segment_len - existing;
     seg_status.store(STATUS_RECEIVING, Ordering::Relaxed);
     let mut file = OpenOptions::new()
         .create(true)
@@ -313,8 +352,10 @@ async fn download_segment(
             chunk = stream.next() => {
                 match chunk {
                     Some(Ok(bytes)) => {
-                        file.write_all(&bytes).await?;
                         let len = bytes.len() as u64;
+                        remaining = remaining.checked_sub(len)
+                            .ok_or_else(|| anyhow!("Segment {} trop long", spec.index))?;
+                        file.write_all(&bytes).await?;
                         counter.fetch_add(len, Ordering::Relaxed);
                         seg_counter.fetch_add(len, Ordering::Relaxed);
                         if let Some(bps) = limit_bps {
@@ -330,8 +371,11 @@ async fn download_segment(
     }
 
     file.flush().await?;
+    if remaining != 0 {
+        return Err(anyhow!("Segment {} incomplet : {remaining} octets manquants", spec.index));
+    }
     seg_status.store(STATUS_DONE, Ordering::Relaxed);
-    Ok(())
+    Ok(SegmentResult::Done)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -395,6 +439,9 @@ where
     }
 
     file.flush().await?;
+    if total.is_some_and(|expected| expected != downloaded) {
+        return Err(anyhow!("Taille reçue incorrecte : {downloaded} octets"));
+    }
     on_progress(downloaded, total, 0);
     Ok(())
 }
@@ -402,6 +449,34 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ignores_ranges_without_duplicating_file() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/file", axum::routing::get(|| async {
+            vec![42u8; 131072]
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, rx) = watch::channel(false);
+        let paths = download_standard_file(
+            &Client::new(), &url, &dir.path().join("test"), Some(131072),
+            true, 8, None, RequestHeaders::default(), rx, |_, _, _, _| {},
+        ).await.unwrap();
+        server.abort();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(tokio::fs::read(&paths[0]).await.unwrap(), vec![42u8; 131072]);
+    }
+
+    #[test]
+    fn empty_and_changed_layout() {
+        let prefix = Path::new("test");
+        assert!(plan_segments(0, 8, prefix).is_empty());
+        let first = &plan_segments(100, 4, prefix)[0].part_path;
+        assert_ne!(first, &plan_segments(101, 4, prefix)[0].part_path);
+        assert_ne!(first, &plan_segments(100, 8, prefix)[0].part_path);
+    }
 
     #[test]
     fn test_plan_segments_exact_coverage() {

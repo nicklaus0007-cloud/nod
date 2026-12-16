@@ -1,6 +1,6 @@
 [package]
 name = "opendm-app"
-version = "0.1.0"
+version = "0.1.1"
 description = "OpenDM - Gestionnaire de téléchargements multi-segments et streaming"
 authors = ["OpenDM"]
 edition = "2021"

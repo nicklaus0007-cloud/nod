@@ -6,12 +6,6 @@ use tokio::io::AsyncReadExt;
 /// Stage 6: Post-traitement -> Fichier Final
 /// Removes temporary `.part` files and verifies the final output file is valid and non-empty.
 pub async fn finalize_download(part_paths: &[PathBuf], final_path: &Path) -> Result<u64> {
-    for part in part_paths {
-        if part.exists() {
-            let _ = tokio::fs::remove_file(part).await;
-        }
-    }
-
     let meta = tokio::fs::metadata(final_path)
         .await
         .map_err(|e| anyhow!("Fichier final introuvable ({}): {e}", final_path.display()))?;
@@ -20,6 +14,9 @@ pub async fn finalize_download(part_paths: &[PathBuf], final_path: &Path) -> Res
         return Err(anyhow!("Le fichier final est vide: {}", final_path.display()));
     }
 
+    for part in part_paths {
+        let _ = tokio::fs::remove_file(part).await;
+    }
     Ok(meta.len())
 }
 

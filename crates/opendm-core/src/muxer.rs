@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
 use tokio::fs::File;
@@ -5,12 +6,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 
 /// Stage 5: Assemblage et Muxing
 /// Concatenates `.part` files sequentially into `output_path`.
-pub async fn assemble_parts(part_paths: &[PathBuf], output_path: &Path) -> Result<()> {
+pub async fn assemble_parts(part_paths: &[PathBuf], output_path: &Path) -> Result<String> {
     if let Some(parent) = output_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    let file = File::create(output_path).await?;
+    let mut hash = Sha256::new();
+    let file = File::options().create_new(true).write(true).open(output_path).await?;
     let mut writer = BufWriter::with_capacity(1024 * 256, file);
     let mut buf = vec![0u8; 1024 * 128];
 
@@ -23,12 +25,13 @@ pub async fn assemble_parts(part_paths: &[PathBuf], output_path: &Path) -> Resul
             if n == 0 {
                 break;
             }
+            hash.update(&buf[..n]);
             writer.write_all(&buf[..n]).await?;
         }
     }
 
     writer.flush().await?;
-    Ok(())
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 /// Remuxes or merges separate video and audio streams into a final container using FFmpeg.
@@ -76,7 +79,9 @@ mod tests {
         tokio::fs::write(&p0, b"Hello ").await.unwrap();
         tokio::fs::write(&p1, b"OpenDM!").await.unwrap();
 
-        assemble_parts(&[p0, p1], &out).await.unwrap();
+        let sha = assemble_parts(&[p0, p1], &out).await.unwrap();
+        assert_eq!(sha, crate::postprocess::compute_sha256(&out).await.unwrap());
+        assert!(assemble_parts(&[], &out).await.is_err());
         let content = tokio::fs::read(&out).await.unwrap();
         assert_eq!(content, b"Hello OpenDM!");
     }

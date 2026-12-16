@@ -1,0 +1,44 @@
+name: OpenDM Windows validation
+on:
+  push:
+    branches: [reliability/windows-011]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src-tauri -> target
+      - run: npm ci
+      - run: node tests/extension.mjs
+      - run: npm run build
+      - run: cargo test --locked -p opendm-core
+      - run: npm run tauri -- build --bundles nsis,msi
+      - name: Validate Windows executable
+        shell: pwsh
+        run: |
+          Copy-Item src-tauri/target/release/opendm-app.exe ./opendm-app.exe
+          python tests/portable.py --ranges
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/portable.py
+          if ($LASTEXITCODE) { exit 1 }
+          Get-FileHash opendm-app.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenDM-Windows-validated
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/opendm-app.exe
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi

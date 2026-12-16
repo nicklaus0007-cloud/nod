@@ -442,14 +442,14 @@
         }
         // Autres formats de fichier pour la meilleure qualité.
         if (!isAudio) {
-          addItem("MKV • meilleure qualité", () =>
+          addItem("MKV • meilleure qualité disponible", () =>
             streamDownload(manifest, {
               format_id: "bestvideo+bestaudio/best",
               target_container: "mkv",
             }), "Conteneur Matroska : accepte toutes les pistes (audio, sous-titres)");
-          addItem("TS • meilleure qualité (flux d'origine)", () =>
+          addItem("TS • flux audio et vidéo combiné", () =>
             streamDownload(manifest, { format_id: "best", target_container: "ts" }),
-            "Segments MPEG-TS du flux recollés tels quels, sans conversion");
+            "Export MPEG-TS avec FFmpeg, sans réencodage");
         }
         addItem("MP3 • audio seul", () =>
           streamDownload(manifest, { format_id: "bestaudio/best", target_container: "mp3" }));

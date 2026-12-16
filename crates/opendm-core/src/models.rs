@@ -61,6 +61,8 @@ pub struct ProbeResult {
     pub mime_type: Option<String>,
     pub total_bytes: Option<u64>,
     pub supports_ranges: bool,
+    #[serde(skip)]
+    pub validator: Option<String>,
     pub title: Option<String>,
     pub thumbnail: Option<String>,
     pub duration_seconds: Option<f64>,

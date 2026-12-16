@@ -297,7 +297,8 @@ impl OpenDmEngine {
             Err(_) => return,
         };
 
-        if self.is_paused_or_canceled(id).await {
+        let canceled = *cancel_rx.borrow();
+        if canceled || self.is_paused_or_canceled(id).await {
             drop(permit);
             return;
         }
@@ -324,6 +325,7 @@ impl OpenDmEngine {
                 self.set_stage(id, DownloadStage::DownloadingFile).await;
                 let temp_prefix = PathBuf::from(&cfg.temp_dir).join(id.to_string());
                 let req_headers = downloader::RequestHeaders {
+                    validator: probe.validator.clone(),
                     referrer: task_snapshot.referrer.clone(),
                     user_agent: task_snapshot.user_agent.clone(),
                     cookies: task_snapshot.cookies.clone(),
@@ -354,10 +356,13 @@ impl OpenDmEngine {
                 match dl_res {
                     Ok(part_paths) => {
                         self.set_stage(id, DownloadStage::AssemblingAndMuxing).await;
-                        if let Err(e) = muxer::assemble_parts(&part_paths, &output_path).await {
-                            self.fail_task(id, e.to_string()).await;
-                            return;
-                        }
+                        let sha = match muxer::assemble_parts(&part_paths, &output_path).await {
+                            Ok(digest) => digest,
+                            Err(e) => {
+                                self.fail_task(id, e.to_string()).await;
+                                return;
+                            }
+                        };
 
                         self.set_stage(id, DownloadStage::PostProcessing).await;
                         match postprocess::finalize_download(&part_paths, &output_path).await {
@@ -377,8 +382,7 @@ impl OpenDmEngine {
                                     .await;
                                     return;
                                 }
-                                let sha = postprocess::compute_sha256(&output_path).await.ok();
-                                self.complete_task(id, final_size, sha).await;
+                                self.complete_task(id, final_size, Some(sha)).await;
                             }
                             Err(e) => self.fail_task(id, e.to_string()).await,
                         }
@@ -397,6 +401,7 @@ impl OpenDmEngine {
                 let res = streaming::download_stream(
                     &probe.url,
                     &output_path,
+                    id,
                     task_snapshot.selected_format.as_deref(),
                     task_snapshot.target_container.as_deref(),
                     task_snapshot.referrer.as_deref(),
@@ -419,10 +424,13 @@ impl OpenDmEngine {
                 match res {
                     Ok(()) => {
                         self.set_stage(id, DownloadStage::PostProcessing).await;
-                        let final_size = tokio::fs::metadata(&output_path)
-                            .await
-                            .map(|m| m.len())
-                            .unwrap_or(0);
+                        let final_size = match postprocess::finalize_download(&[], &output_path).await {
+                            Ok(size) => size,
+                            Err(e) => {
+                                self.fail_task(id, e.to_string()).await;
+                                return;
+                            }
+                        };
                         let sha = postprocess::compute_sha256(&output_path).await.ok();
                         self.complete_task(id, final_size, sha).await;
                     }
@@ -513,6 +521,9 @@ impl OpenDmEngine {
         {
             let mut tasks = self.tasks.write().await;
             let t = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
+            if t.stage != DownloadStage::Failed || !t.needs_refresh {
+                return Err(anyhow!("Cette tâche n'attend plus de nouveau lien"));
+            }
             t.cookies = streaming::cookies_for_url(&req.url, req.cookies.as_deref());
             t.url = req.url;
             if req.referrer.is_some() {
@@ -526,7 +537,11 @@ impl OpenDmEngine {
             t.updated_at = Utc::now();
             let _ = self.history.upsert(t);
         }
-        self.resume_task(id).await
+        let result = self.resume_task(id).await;
+        if let Err(e) = &result {
+            self.fail_task(id, e.to_string()).await;
+        }
+        result
     }
 
     pub async fn remove_task(&self, id: Uuid) -> Result<()> {
@@ -653,6 +668,12 @@ async fn error_body_instead_of_file(path: &std::path::Path, size: u64) -> Option
         .chars()
         .take(80)
         .collect::<String>();
+    let media = path.extension().and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(media.as_str(), "mp4" | "webm" | "mkv" | "ts" | "mov" | "avi"
+        | "m4v" | "mp3" | "m4a" | "aac" | "ogg" | "flac" | "wav" | "opus") {
+        return None;
+    }
     Some(if first.is_empty() { "vide".into() } else { first })
 }
 
@@ -672,6 +693,16 @@ fn adjust_extension_if_needed(filename: &str, target_container: Option<&str>) ->
 #[cfg(test)]
 mod link_error_tests {
     use super::is_link_error;
+
+    #[tokio::test]
+    async fn small_text_is_valid_except_for_media() {
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["txt", "json", "mp4"] {
+            let path = dir.path().join(format!("test.{ext}"));
+            tokio::fs::write(&path, b"error_wrong_ip").await.unwrap();
+            assert_eq!(super::error_body_instead_of_file(&path, 14).await.is_some(), ext == "mp4");
+        }
+    }
 
     #[test]
     fn detects_expired_links() {

@@ -621,7 +621,6 @@ pub fn run() {
                         let pct = (total > 0).then(|| done * 100 / total);
                         let state = (pct, active);
                         if last != Some(state) {
-                            last = Some(state);
                             if let Some(main) = handle.get_webview_window("main") {
                                 let bar = if !active {
                                     ProgressBarState { status: Some(ProgressBarStatus::None), progress: None }
@@ -630,13 +629,17 @@ pub fn run() {
                                 } else {
                                     ProgressBarState { status: Some(ProgressBarStatus::Indeterminate), progress: None }
                                 };
-                                let _ = main.set_progress_bar(bar);
+                                let bar_updated = main.set_progress_bar(bar).is_ok();
                                 let title = match (active, pct) {
                                     (true, Some(p)) => format!("{p} % – {MAIN_TITLE}"),
                                     (true, None) => format!("Téléchargement… – {MAIN_TITLE}"),
                                     _ => MAIN_TITLE.to_string(),
                                 };
-                                let _ = main.set_title(&title);
+                                if main.set_title(&title).is_ok() && bar_updated {
+                                    last = Some(state);
+                                } else {
+                                    last = None;
+                                }
                             }
                         }
 
