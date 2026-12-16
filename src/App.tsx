@@ -12,7 +12,6 @@ import {
   Archive,
   Package,
   Layers,
-  DownloadCloud,
   Sun,
   Moon,
   ListPlus,
@@ -244,8 +243,8 @@ export function App() {
     <div className="app-shell">
       <header className="toolbar">
         <div className="brand">
-          <span className="brand-badge">OpenDM</span>
-          <span>Gestionnaire de téléchargements</span>
+          <img width="46" height="46" src="/nod.png" alt="" />
+          <div className="wordmark">NOD<small>New Open Download</small></div>
         </div>
 
         <div className="toolbar-actions">
@@ -255,8 +254,8 @@ export function App() {
             onChange={(e) => setTheme(e.target.value as "flux" | "nordic")}
             title="Palette visuelle"
           >
-            <option value="flux">Flux Technique</option>
-            <option value="nordic">Nordique Apaisé</option>
+            <option value="flux">Bleu NOD</option>
+            <option value="nordic">Nordique</option>
           </select>
           <button
             className="btn btn-icon"
@@ -310,7 +309,7 @@ export function App() {
             title="Télécharger une liste d'URLs"
           >
             <ListPlus size={15} />
-            Lot d'URLs
+            Ajouter un lot
           </button>
           <button
             className="btn btn-primary"
@@ -384,15 +383,12 @@ export function App() {
         <main className="main-content">
           {filtered.length === 0 ? (
             <div className="empty-state">
-              <DownloadCloud size={44} color="#38bdf8" />
-              <div style={{ fontSize: 16, fontWeight: 600, color: "#e2e8f0" }}>
-                Aucun téléchargement dans cette catégorie
-              </div>
-              <div style={{ fontSize: 13, maxWidth: 420 }}>
-                Clique sur <strong>Ajouter une URL</strong> pour télécharger un
-                fichier en multi-segments ou une vidéo streaming (YouTube, HLS,
-                etc.), ou utilise l'extension navigateur OpenDM.
-              </div>
+              <img src="/nod.png" className="empty-logo" alt="" />
+              <h1>{category === "all" ? "Prêt à télécharger" : "Aucun fichier dans cette catégorie"}</h1>
+              <p>Ajoutez un lien ou lancez un téléchargement depuis l’extension NOD dans Firefox.</p>
+              <button className="btn btn-primary" onClick={() => setWorkflow({ step: "select", taskId: null })}>
+                <Plus size={16} /> Ajouter une URL
+              </button>
             </div>
           ) : (
             <table className="dl-table">
@@ -545,8 +541,8 @@ export function App() {
       <footer className="statusbar">
         <div>
           {backendOnline
-            ? `Moteur OpenDM actif • Dossier : ${config?.download_dir ?? "—"}`
-            : "Moteur OpenDM hors ligne (démarrez opendm-server ou l'app Tauri)"}
+            ? `NOD connecté · ${config?.download_dir ?? "—"}`
+            : "NOD est hors ligne. Ouvrez l’application pour vous connecter."}
         </div>
         <div className="tool-pills">
           <span
@@ -569,7 +565,7 @@ export function App() {
           initialStep={workflow.step}
           initialTaskId={workflow.taskId}
           initialIntercept={workflow.intercept}
-          defaultDownloadDir={config?.download_dir ?? "./OpenDM"}
+          defaultDownloadDir={config?.download_dir ?? "./NOD"}
           defaultSegments={config?.default_segments ?? 8}
           onClose={() => setWorkflow(null)}
           onTasksChanged={refresh}
@@ -578,7 +574,7 @@ export function App() {
 
       {showBatch && (
         <BatchDownloadModal
-          defaultDownloadDir={config?.download_dir ?? "./OpenDM"}
+          defaultDownloadDir={config?.download_dir ?? "./NOD"}
           defaultSegments={config?.default_segments ?? 8}
           onClose={() => setShowBatch(false)}
           onBatchStarted={refresh}

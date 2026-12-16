@@ -41,7 +41,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
         onSubmit={handleSave}
       >
         <div className="modal-header">
-          <span>Paramètres d'OpenDM</span>
+          <span>Paramètres de NOD</span>
           <button
             type="button"
             className="btn btn-icon"

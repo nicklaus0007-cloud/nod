@@ -1,4 +1,4 @@
-name: OpenDM Windows validation
+name: NOD Windows validation
 on:
   push:
     branches: [reliability/windows-011]
@@ -27,12 +27,12 @@ jobs:
       - name: Validate Windows executable
         shell: pwsh
         run: |
-          Copy-Item src-tauri/target/release/opendm-app.exe ./opendm-app.exe
+          Copy-Item src-tauri/target/release/NOD.exe ./NOD.exe
           python tests/portable.py --ranges
           if ($LASTEXITCODE) { exit 1 }
           python tests/portable.py
           if ($LASTEXITCODE) { exit 1 }
-          Get-FileHash opendm-app.exe | Format-List
+          Get-FileHash NOD.exe | Format-List
       - name: Validate media containers, duration, audio and video
         shell: pwsh
         run: |
@@ -42,16 +42,16 @@ jobs:
             choco install ffmpeg -y --no-progress
             if ($LASTEXITCODE) { exit 1 }
           }
-          python tests/video.py opendm-app.exe
+          python tests/video.py NOD.exe
       - name: Save tested package on the private validation branch
         if: github.ref == 'refs/heads/reliability/windows-011' && github.event.repository.private
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $release = 'src-tauri/target/release'
-          $pkg = 'OpenDM-0.1.1-Windows-x64'
+          $pkg = 'NOD-0.1.2-Windows-x64'
           New-Item -ItemType Directory -Path $pkg | Out-Null
-          Copy-Item "$release/opendm-app.exe" "$pkg/opendm-app.exe"
+          Copy-Item "$release/NOD.exe" "$pkg/NOD.exe"
           Copy-Item "$release/bundle/nsis/*.exe" $pkg
           Copy-Item "$release/bundle/msi/*.msi" $pkg
           $files = Get-ChildItem -File $pkg
@@ -65,6 +65,6 @@ jobs:
           Write-Host "Validated archive SHA256 $((Get-FileHash -LiteralPath "$pkg.zip").Hash)"
           git add -- "$pkg.zip"
           if ($LASTEXITCODE) { exit 1 }
-          git -c user.name="OpenDM build" -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "Validated Windows package for $env:GITHUB_SHA [skip ci]" -- "$pkg.zip"
+          git -c user.name="NOD build" -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "Validated Windows package for $env:GITHUB_SHA [skip ci]" -- "$pkg.zip"
           if ($LASTEXITCODE) { exit 1 }
           git push origin HEAD:refs/heads/reliability/windows-011

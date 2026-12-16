@@ -375,7 +375,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         {task?.needs_refresh && (
           <div style={{ ...S.muted, lineHeight: 1.45 }}>
             {refreshNote ||
-              "Le lien a expiré. OpenDM rouvre la page d'origine : relancez-y la lecture de la vidéo, le téléchargement reprendra tout seul."}
+              "Le lien a expiré. NOD rouvre la page d'origine : relancez-y la lecture de la vidéo, le téléchargement reprendra tout seul."}
           </div>
         )}
         <div style={S.buttons}>

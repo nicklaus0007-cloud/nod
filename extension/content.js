@@ -23,11 +23,11 @@
   let isDragging = false;
   let dragOffset = { x: 0, y: 0 };
   let menuOpen = false;
-  // Après un choix, la barre s'efface (la fenêtre « Info sur le fichier » d'OpenDM prend le relais)
+  // Après un choix, la barre s'efface (la fenêtre « Info sur le fichier » de NOD prend le relais)
   // jusqu'à ce que l'on change de vidéo.
   let dismissedUrl = null;
 
-  // Pré-analyse : on interroge OpenDM dès qu'une vidéo est visible,
+  // Pré-analyse : on interroge NOD dès qu'une vidéo est visible,
   // pour que le menu s'ouvre instantanément au clic.
   const probeCache = new Map(); // url -> { promise, result }
   let lastPrefetchUrl = null;
@@ -115,9 +115,9 @@
       .opendm-bar {
         display: flex;
         align-items: center;
-        background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+        background: #141e2e;
         color: #f8fafc;
-        border: 1px solid #38bdf8;
+        border: 1px solid #84adff;
         border-radius: 6px;
         box-shadow: 0 6px 20px rgba(0,0,0,0.45);
         font-size: 12px;
@@ -126,10 +126,10 @@
       .opendm-grip {
         padding: 5px 6px;
         cursor: move;
-        background: rgba(56, 189, 248, 0.14);
-        color: #38bdf8;
+        background: rgba(62, 120, 255, 0.14);
+        color: #84adff;
         font-weight: 700;
-        border-right: 1px solid rgba(56, 189, 248, 0.25);
+        border-right: 1px solid rgba(62, 120, 255, 0.25);
       }
       .opendm-btn {
         display: flex;
@@ -145,14 +145,13 @@
         white-space: nowrap;
       }
       .opendm-btn:hover {
-        background: rgba(56, 189, 248, 0.18);
+        background: rgba(62, 120, 255, 0.18);
       }
       .opendm-icon {
-        width: 0;
-        height: 0;
-        border-left: 7px solid #22c55e;
-        border-top: 5px solid transparent;
-        border-bottom: 5px solid transparent;
+        width: 22px;
+        height: 22px;
+        background: center / contain no-repeat url("${ext.runtime.getURL("icons/nod-48.png")}");
+
       }
       .opendm-mini {
         padding: 5px 7px;
@@ -215,9 +214,9 @@
     barEl.className = "opendm-wrap";
     barEl.innerHTML = `
       <div class="opendm-bar">
-        <span class="opendm-grip" title="Déplacer la fenêtre OpenDM">⋮⋮</span>
+        <span class="opendm-grip" title="Déplacer la fenêtre NOD">⋮⋮</span>
         <button class="opendm-btn" id="opendm-main-btn">
-          <span class="opendm-icon"></span>
+          <span class="opendm-icon" aria-hidden="true"></span><strong>NOD</strong>
           <span id="opendm-main-label">Télécharger cette vidéo</span>
           <span>▾</span>
         </button>

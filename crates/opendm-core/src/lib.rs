@@ -70,7 +70,7 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("OpenDM/0.1 (Multi-Segment Download Manager)")
+            .user_agent("NOD/0.1.2 (New Open Download)")
             .build()?;
 
         let semaphore = Arc::new(Semaphore::new(cfg.max_concurrent_downloads.max(1)));

@@ -250,7 +250,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
             {probe && probe.content_type === "streaming_video" && (
               <div className="field">
                 <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <Film size={14} color="#38bdf8" />
+                  <Film size={14} color="var(--accent)" />
                   Choisissez la définition / qualité pour continuer :
                 </label>
                 <div
@@ -277,7 +277,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                       }
                     >
                       <span>{f.label}</span>
-                      <ArrowRight size={14} color="#38bdf8" />
+                      <ArrowRight size={14} color="var(--accent)" />
                     </button>
                   ))}
                 </div>
@@ -338,7 +338,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                   className="input"
                   style={{ display: "flex", alignItems: "center", gap: 6 }}
                 >
-                  <File size={14} color="#38bdf8" />
+                  <File size={14} color="var(--accent)" />
                   <span>{formatBytes(probe?.total_bytes)}</span>
                 </div>
               </div>
@@ -463,7 +463,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
               </span>
 
               <span style={{ color: "#94a3b8" }}>État</span>
-              <span style={{ color: "#38bdf8", fontWeight: 600 }}>
+              <span style={{ color: "var(--accent)", fontWeight: 600 }}>
                 {task.stage === "downloading_file"
                   ? "Réception des données..."
                   : task.stage === "assembling_and_muxing"
@@ -594,7 +594,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                           style={{
                             width: `${segPct}%`,
                             height: "100%",
-                            background: "#38bdf8",
+                            background: "var(--accent)",
                           }}
                         />
                       </div>
@@ -637,7 +637,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                             <td style={{ padding: "4px 8px" }}>
                               {formatBytes(seg.downloaded)}
                             </td>
-                            <td style={{ padding: "4px 8px", color: "#38bdf8" }}>
+                            <td style={{ padding: "4px 8px", color: "var(--accent)" }}>
                               {seg.status}
                             </td>
                           </tr>

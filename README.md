@@ -1,10 +1,10 @@
-# OpenDM — Gestionnaire de téléchargements multiplateforme
+# NOD — New Open Download
 
-OpenDM est un gestionnaire de téléchargements inspiré d'IDM, construit avec **Rust** (`opendm-core`), **Tauri v2** (`src-tauri`), **React/TypeScript** (`src`) et une **extension navigateur Manifest V3** (`extension`).
+NOD est un gestionnaire de téléchargements inspiré d'IDM, construit avec **Rust** (`opendm-core`), **Tauri v2** (`src-tauri`), **React/TypeScript** (`src`) et une **extension navigateur Manifest V3** (`extension`).
 
 ## Architecture (6 étapes)
 
-1. **Initialisation OpenDM** (`crates/opendm-core/src/config.rs`) : création des dossiers, chargement de la configuration et détection de `yt-dlp` et `ffmpeg`.
+1. **Initialisation NOD** (`crates/opendm-core/src/config.rs`) : création des dossiers, chargement de la configuration et détection de `yt-dlp` et `ffmpeg`.
 2. **Interception Web** (`extension/` + `crates/opendm-core/src/bridge.rs`) : extension Chrome/Edge/Firefox + serveur HTTP local (`127.0.0.1:45678`) qui intercepte les téléchargements et détecte les flux HLS (`.m3u8`), DASH (`.mpd`) et pages vidéo.
 3. **Type de Contenu** (`crates/opendm-core/src/detector.rs`) : distinction automatique entre fichier standard (HTTP `HEAD`, `Accept-Ranges`) et flux streaming/YouTube.
 4. **Téléchargement Fichiers / Traitement Streaming** :

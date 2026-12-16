@@ -1,4 +1,4 @@
-name: Build OpenDM Desktop & Portable
+name: Build NOD Desktop & Portable
 
 on:
   push:
@@ -59,17 +59,17 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path portable_pkg
-          Copy-Item "src-tauri/target/release/opendm-app.exe" "portable_pkg/OpenDM-Portable.exe"
-          Set-Content -Path "portable_pkg/portable.txt" -Value "OpenDM Portable Mode"
+          Copy-Item "src-tauri/target/release/NOD.exe" "portable_pkg/NOD-Portable.exe"
+          Set-Content -Path "portable_pkg/portable.txt" -Value "NOD Portable Mode"
           Copy-Item -Recurse "extension" "portable_pkg/extension"
-          Compress-Archive -Path "portable_pkg/*" -DestinationPath "OpenDM-Windows-Portable.zip" -Force
+          Compress-Archive -Path "portable_pkg/*" -DestinationPath "NOD-Windows-Portable.zip" -Force
 
       - name: Upload Windows Portable ZIP
         if: matrix.platform == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:
           name: opendm-windows-portable
-          path: OpenDM-Windows-Portable.zip
+          path: NOD-Windows-Portable.zip
 
       - name: Upload Desktop Installers (EXE / MSI / DMG / AppImage / DEB)
         uses: actions/upload-artifact@v4
@@ -77,7 +77,7 @@ jobs:
           name: opendm-${{ matrix.target_os }}
           path: |
             src-tauri/target/release/bundle/**/*
-            src-tauri/target/release/opendm-app.exe
+            src-tauri/target/release/NOD.exe
 
   build-android:
     runs-on: ubuntu-latest

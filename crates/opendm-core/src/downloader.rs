@@ -496,7 +496,7 @@ mod tests {
 fn http_status_error(status: reqwest::StatusCode) -> anyhow::Error {
     match status.as_u16() {
         403 => anyhow!(
-            "Le serveur refuse le téléchargement (HTTP 403). Cette adresse est sans doute une page              de lecteur ou un lien expiré : lancez la lecture puis choisissez le flux du lecteur              dans la barre OpenDM."
+            "Le serveur refuse le téléchargement (HTTP 403). Cette adresse est sans doute une page              de lecteur ou un lien expiré : lancez la lecture puis choisissez le flux du lecteur              dans la barre NOD."
         ),
         404 | 410 => anyhow!("Fichier introuvable sur le serveur (HTTP {}).", status.as_u16()),
         _ => anyhow!("HTTP error: {status}"),

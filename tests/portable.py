@@ -72,7 +72,7 @@ def wait_end(key):
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     root = pathlib.Path(tmp)
     exe = root / "OpenDM-Test.exe"
-    shutil.copyfile("opendm-app.exe", exe)
+    shutil.copyfile("NOD.exe", exe)
     (root / "portable.txt").touch()
     store = root / "opendm-data"
     store.mkdir()

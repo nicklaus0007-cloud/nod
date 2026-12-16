@@ -21,7 +21,7 @@ impl Default for OpenDmConfig {
         } else {
             dirs::download_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join("OpenDM")
+                .join("NOD")
         };
         let temp_dir = if let Some(pdata) = portable_data_dir() {
             pdata.join("temp")

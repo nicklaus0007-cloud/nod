@@ -21,7 +21,7 @@ struct AppState {
     downloads_active: std::sync::atomic::AtomicBool,
 }
 
-const MAIN_TITLE: &str = "OpenDM — Gestionnaire de téléchargements";
+const MAIN_TITLE: &str = "NOD — New Open Download";
 
 /// Ouvre une adresse web dans le navigateur par défaut.
 fn open_in_browser(url: &str) -> Result<(), String> {
@@ -226,7 +226,7 @@ fn remember_geometry(window: &tauri::Window, event: &WindowEvent) {
 
 /// Ouvre une fenêtre « Info sur le fichier téléchargé » au premier plan (façon IDM).
 ///
-/// Elle est indépendante de la fenêtre principale : OpenDM peut rester masqué,
+/// Elle est indépendante de la fenêtre principale : NOD peut rester masqué,
 /// réduit ou en arrière-plan, seule cette fenêtre passe devant les autres.
 #[cfg(desktop)]
 fn open_fileinfo_window(app: &tauri::AppHandle, intercept: PendingIntercept) {
@@ -240,7 +240,7 @@ fn open_fileinfo_window(app: &tauri::AppHandle, intercept: PendingIntercept) {
         &label,
         tauri::WebviewUrl::App("index.html".into()),
     )
-    .title("Info sur le fichier téléchargé")
+    .title("NOD — Informations sur le téléchargement")
     .inner_size(620.0, 340.0)
     .min_inner_size(420.0, 250.0)
     .resizable(true)
@@ -508,17 +508,17 @@ pub fn run() {
                 let _ = &app;
                 runtime
                     .block_on(OpenDmEngine::new())
-                    .expect("OpenDM initialization failed")
+                    .expect("NOD initialization failed")
             };
 
             // Mobile : dossiers fournis par le système.
             #[cfg(mobile)]
             let engine = {
                 let data_dir = app.path().app_data_dir().ok();
-                let dl_dir = app.path().download_dir().ok().map(|p| p.join("OpenDM"));
+                let dl_dir = app.path().download_dir().ok().map(|p| p.join("NOD"));
                 runtime
                     .block_on(OpenDmEngine::new_with_dirs(data_dir, dl_dir))
-                    .expect("OpenDM initialization failed")
+                    .expect("NOD initialization failed")
             };
 
             let bridge_engine = engine.clone();
@@ -663,14 +663,14 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
-                let show_i = MenuItem::with_id(app, "show", "Ouvrir OpenDM", true, None::<&str>)?;
+                let show_i = MenuItem::with_id(app, "show", "Ouvrir NOD", true, None::<&str>)?;
                 let hide_i = MenuItem::with_id(app, "hide", "Masquer", true, None::<&str>)?;
                 let quit_i = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
 
                 let mut tray = TrayIconBuilder::new()
                     .menu(&menu)
-                    .tooltip("OpenDM — Gestionnaire de téléchargements")
+                    .tooltip("NOD — New Open Download")
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "show" => {
                             if let Some(win) = app.get_webview_window("main") {

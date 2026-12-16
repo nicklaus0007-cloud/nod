@@ -36,7 +36,7 @@ ext.runtime.onInstalled.addListener(() => {
   });
   ext.contextMenus.create({
     id: "opendm-download-target",
-    title: "Télécharger avec OpenDM",
+    title: "Télécharger avec NOD",
     contexts: ["link", "video", "audio", "page"],
   });
 });
@@ -66,7 +66,7 @@ function rememberMedia(tabId, url, details) {
 }
 
 // --- Rafraîchissement des liens expirés (comme IDM) ---
-// OpenDM rouvre la page d'origine d'un téléchargement dont le lien a expiré ;
+// NOD rouvre la page d'origine d'un téléchargement dont le lien a expiré ;
 // dès que cette page relit la vidéo, on lui transmet le nouveau lien.
 let wantedCache = { at: 0, list: [] };
 const recentlyRefreshed = new Map(); // taskId -> horodatage
@@ -194,7 +194,7 @@ function matchesInterceptExtension(item, extensions) {
   return extensions.includes(extMatch);
 }
 
-// Intercept standard browser downloads and hand them to OpenDM
+// Intercept standard browser downloads and hand them to NOD
 ext.downloads.onCreated.addListener(async (item) => {
   const { autoIntercept, interceptExtensions } = await ext.storage.local.get([
     "autoIntercept",
@@ -232,7 +232,7 @@ ext.downloads.onCreated.addListener(async (item) => {
       await ext.downloads.cancel(item.id);
       await ext.downloads.erase({ id: item.id });
     } catch (err) {
-      console.warn("OpenDM intercept fallback:", err);
+      console.warn("NOD intercept fallback:", err);
     }
 });
 
@@ -330,7 +330,7 @@ async function getOverlaySettings() {
       });
     }
   } catch {
-    // Use cached local settings when OpenDM server is offline
+    // Use cached local settings when NOD server is offline
   }
 
   return {
@@ -356,7 +356,7 @@ async function probeUrl(url, referrer, user_agent) {
     body: JSON.stringify({ url, referrer, user_agent }),
   });
   if (!res.ok) {
-    throw new Error(`OpenDM probe HTTP ${res.status}`);
+    throw new Error(`NOD probe HTTP ${res.status}`);
   }
   return res.json();
 }
@@ -382,7 +382,7 @@ async function sendToOpenDm(payload) {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(`OpenDM HTTP ${res.status}`);
+    throw new Error(`NOD HTTP ${res.status}`);
   }
   return res.json();
 }

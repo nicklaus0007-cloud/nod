@@ -124,7 +124,7 @@ class OpenDmBrowserActivity : AppCompatActivity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("Vidéo trouvée — OpenDM")
+            .setTitle("Vidéo trouvée — NOD")
             .setItems(options.toTypedArray()) { _, which ->
                 sendToOpenDm(urls[which], currentPageUrl)
             }
@@ -155,10 +155,10 @@ class OpenDmBrowserActivity : AppCompatActivity() {
                 val code = conn.responseCode
                 runOnUiThread {
                     if (code in 200..299) {
-                        Toast.makeText(this, "Envoyé vers OpenDM !", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Envoyé vers NOD !", Toast.LENGTH_SHORT).show()
                         finish()
                     } else {
-                        Toast.makeText(this, "Erreur OpenDM ($code)", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Erreur NOD ($code)", Toast.LENGTH_SHORT).show()
                     }
                 }
             } catch (e: Exception) {

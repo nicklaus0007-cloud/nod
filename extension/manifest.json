@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "OpenDM — Intégration navigateur",
-  "version": "0.3.7",
-  "description": "Barre flottante de capture vidéo (comme IDM), interception des téléchargements et détection des flux HLS/DASH/YouTube pour OpenDM.",
+  "name": "NOD — New Open Download",
+  "version": "0.3.8",
+  "description": "Téléchargez des fichiers, des vidéos et de la musique depuis Firefox avec NOD.",
   "browser_specific_settings": {
     "gecko": {
       "id": "opendm-integration@opendm.org",
@@ -45,6 +45,28 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "OpenDM"
-  }
+    "default_title": "NOD — New Open Download",
+    "default_icon": {
+      "16": "icons/nod-16.png",
+      "32": "icons/nod-32.png",
+      "64": "icons/nod-64.png"
+    }
+  },
+  "icons": {
+    "16": "icons/nod-16.png",
+    "32": "icons/nod-32.png",
+    "48": "icons/nod-48.png",
+    "64": "icons/nod-64.png",
+    "128": "icons/nod-128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/nod-48.png"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
 }

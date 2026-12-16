@@ -1,8 +1,8 @@
 [package]
 name = "opendm-app"
-version = "0.1.1"
-description = "OpenDM - Gestionnaire de téléchargements multi-segments et streaming"
-authors = ["OpenDM"]
+version = "0.1.2"
+description = "NOD — New Open Download"
+authors = ["NOD"]
 edition = "2021"
 
 [lib]

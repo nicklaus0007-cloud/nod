@@ -2,12 +2,13 @@
 <html lang="fr">
   <head>
     <meta charset="UTF-8" />
+    <title>NOD — New Open Download</title>
     <style>
       body {
         width: 330px;
         margin: 0;
         padding: 14px;
-        background: #0f172a;
+        background: #111924;
         color: #f1f5f9;
         font-family: Inter, system-ui, sans-serif;
         font-size: 13px;
@@ -19,12 +20,15 @@
         margin-bottom: 12px;
       }
       .badge {
-        background: #0ea5e9;
-        color: #082f49;
-        font-weight: 800;
-        padding: 3px 8px;
-        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 22px;
+        font-weight: 850;
+        letter-spacing: 1px;
       }
+      .badge small { display:block; font-size: 9px; text-transform: uppercase; letter-spacing: 1px; }
+      input { accent-color: #427fff; }
       .status { font-size: 12px; }
       .ok { color: #4ade80; }
       .off { color: #f87171; }
@@ -33,15 +37,15 @@
         padding: 8px 10px;
         border-radius: 8px;
         border: none;
-        background: #0ea5e9;
+        background: #2058d2;
         color: #fff;
         font-weight: 600;
         cursor: pointer;
         margin-bottom: 10px;
       }
-      button:hover { background: #0284c7; }
+      button:hover { background: #1544ad; }
       button.secondary {
-        background: #1e293b;
+        background: #1c2839;
         border: 1px solid #334155;
         color: #e2e8f0;
       }
@@ -58,7 +62,7 @@
         padding: 7px 8px;
         border-radius: 6px;
         border: 1px solid #334155;
-        background: #1e293b;
+        background: #1c2839;
         color: #f1f5f9;
         font-size: 12px;
         margin-bottom: 10px;
@@ -74,7 +78,7 @@
         justify-content: space-between;
         align-items: center;
         gap: 6px;
-        background: #1e293b;
+        background: #1c2839;
         padding: 6px 8px;
         border-radius: 6px;
         margin-bottom: 6px;
@@ -96,7 +100,7 @@
   </head>
   <body>
     <div class="header">
-      <span class="badge">OpenDM</span>
+      <div class="badge"><img width="44" height="44" src="icons/nod-64.png" alt=""><span>NOD<small>New Open Download</small></span></div>
       <span id="status" class="status">Vérification...</span>
     </div>
 
@@ -105,7 +109,7 @@
       Intercepter automatiquement les téléchargements
     </label>
 
-    <div class="section-title">Disposition du bouton capture (média)</div>
+    <div class="section-title">Position du bouton de téléchargement</div>
     <select id="overlayPosition">
       <option value="top-right">Coin haut droit du média (défaut)</option>
       <option value="top-left">Coin haut gauche du média</option>
@@ -120,7 +124,7 @@
 
     <button id="resetPosBtn" class="secondary">Réinitialiser la position sur le média</button>
 
-    <button id="downloadPageBtn">Télécharger cette page / vidéo</button>
+    <button id="downloadPageBtn">Télécharger avec NOD</button>
 
     <div class="section-title">Flux détectés sur cet onglet</div>
     <div id="mediaList" style="color: #94a3b8; font-size: 12px;">
