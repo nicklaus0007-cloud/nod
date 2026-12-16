@@ -2,16 +2,15 @@ name: OpenDM Windows validation
 on:
   push:
     branches: [reliability/windows-011]
-  workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
@@ -44,11 +43,28 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
           }
           python tests/video.py opendm-app.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OpenDM-Windows-validated
-          if-no-files-found: error
-          path: |
-            src-tauri/target/release/opendm-app.exe
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
+      - name: Save tested package on the private validation branch
+        if: github.ref == 'refs/heads/reliability/windows-011' && github.event.repository.private
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'src-tauri/target/release'
+          $pkg = 'OpenDM-0.1.1-Windows-x64'
+          New-Item -ItemType Directory -Path $pkg | Out-Null
+          Copy-Item "$release/opendm-app.exe" "$pkg/opendm-app.exe"
+          Copy-Item "$release/bundle/nsis/*.exe" $pkg
+          Copy-Item "$release/bundle/msi/*.msi" $pkg
+          $files = Get-ChildItem -File $pkg
+          if ($files.Count -ne 3) { throw 'Expected EXE, setup and MSI' }
+          $files | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName).Hash
+            "$hash  $($_.Name)"
+          } | Set-Content "$pkg/SHA256SUMS.txt" -Encoding ascii
+          $env:GITHUB_SHA | Set-Content "$pkg/source.txt" -Encoding ascii
+          Compress-Archive -Path "$pkg/*" -DestinationPath "$pkg.zip" -Force
+          Write-Host "Validated archive SHA256 $((Get-FileHash -LiteralPath "$pkg.zip").Hash)"
+          git add -- "$pkg.zip"
+          if ($LASTEXITCODE) { exit 1 }
+          git -c user.name="OpenDM build" -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "Validated Windows package for $env:GITHUB_SHA [skip ci]" -- "$pkg.zip"
+          if ($LASTEXITCODE) { exit 1 }
+          git push origin HEAD:refs/heads/reliability/windows-011
