@@ -30,14 +30,14 @@
             android:layout_height="22dp"
             android:layout_marginStart="8dp"
             android:src="@drawable/ic_wifi"
-            app:tint="?attr/nodMuted" />
+            app:tint="?attr/nodInfo" />
 
         <TextView
             android:id="@+id/netLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
-            android:textColor="?attr/nodMuted"
+            android:textColor="?attr/nodInfo"
             android:textSize="14sp" />
     </LinearLayout>
 

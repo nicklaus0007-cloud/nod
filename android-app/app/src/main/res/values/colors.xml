@@ -15,6 +15,7 @@
     <color name="accent">#1D5FD6</color>
     <color name="onAccent">#FFFFFF</color>
     <color name="fabIdle">#9AA3AF</color>
+    <color name="info">#DC2626</color>
 
     <!-- couleurs d'état (hors règle 60-30-10 : elles signalent, elles ne décorent pas) -->
     <color name="fabHot">#EF4444</color>
@@ -32,5 +33,6 @@
     <color name="blue_muted">#A8BAE2</color>
     <color name="blue_accent">#FFFFFF</color>
     <color name="blue_onAccent">#1D5FD6</color>
+    <color name="blue_info">#2ECC5A</color>
     <color name="blue_fabIdle">#3B5594</color>
 </resources>
