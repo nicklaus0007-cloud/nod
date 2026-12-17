@@ -1,16 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.OpenDM" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/accent</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSecondary">@color/accent</item>
-        <item name="colorSurface">@color/bg</item>
-        <item name="colorOnSurface">@color/text</item>
-        <item name="android:colorBackground">@color/bg</item>
-        <item name="android:statusBarColor">@color/bg</item>
-        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="nodBg">@color/bg</item>
+        <item name="nodSurface">@color/surface</item>
+        <item name="nodPill">@color/pill</item>
+        <item name="nodDivider">@color/divider</item>
+        <item name="nodText">@color/text</item>
+        <item name="nodMuted">@color/muted</item>
+        <item name="nodAccent">@color/accent</item>
+        <item name="nodOnAccent">@color/onAccent</item>
+        <item name="nodFabIdle">@color/fabIdle</item>
         <item name="android:windowLightStatusBar">@bool/lightBars</item>
         <item name="android:windowLightNavigationBar">@bool/lightBars</item>
+        <!-- Material relié aux couleurs NOD (60-30-10) -->
+        <item name="colorPrimary">?attr/nodAccent</item>
+        <item name="colorOnPrimary">?attr/nodOnAccent</item>
+        <item name="colorSecondary">?attr/nodAccent</item>
+        <item name="colorOnSecondary">?attr/nodOnAccent</item>
+        <item name="colorSecondaryContainer">?attr/nodPill</item>
+        <item name="colorOnSecondaryContainer">?attr/nodText</item>
+        <item name="colorPrimaryContainer">?attr/nodPill</item>
+        <item name="colorOnPrimaryContainer">?attr/nodText</item>
+        <item name="colorSurface">?attr/nodBg</item>
+        <item name="colorOnSurface">?attr/nodText</item>
+        <item name="colorOnSurfaceVariant">?attr/nodMuted</item>
+        <item name="colorSurfaceContainerLowest">?attr/nodBg</item>
+        <item name="colorSurfaceContainerLow">?attr/nodSurface</item>
+        <item name="colorSurfaceContainer">?attr/nodSurface</item>
+        <item name="colorSurfaceContainerHigh">?attr/nodSurface</item>
+        <item name="colorSurfaceContainerHighest">?attr/nodPill</item>
+        <item name="colorOutline">?attr/nodDivider</item>
+        <item name="colorOutlineVariant">?attr/nodDivider</item>
+        <item name="android:colorBackground">?attr/nodBg</item>
+        <item name="android:statusBarColor">?attr/nodBg</item>
+        <item name="android:navigationBarColor">?attr/nodBg</item>
         <!-- polices NOD : Inter pour le texte, Montserrat pour les titres -->
         <item name="fontFamily">@font/nod_body</item>
         <item name="android:fontFamily">@font/nod_body</item>
@@ -33,7 +56,7 @@
 
     <style name="NOD.Title" parent="">
         <item name="android:fontFamily">@font/nod_title</item>
-        <item name="android:textColor">@color/text</item>
+        <item name="android:textColor">?attr/nodText</item>
     </style>
     <style name="NOD.TextAppearance.DisplayLarge" parent="TextAppearance.Material3.DisplayLarge">
         <item name="fontFamily">@font/nod_title</item>
@@ -97,8 +120,32 @@
     </style>
 
 
+    <!-- Thème BLEU NOD : même structure, palette bleu nuit, toujours en mode sombre -->
+    <style name="Theme.OpenDM.Blue" parent="Theme.OpenDM">
+        <item name="nodBg">@color/blue_bg</item>
+        <item name="nodSurface">@color/blue_surface</item>
+        <item name="nodPill">@color/blue_pill</item>
+        <item name="nodDivider">@color/blue_divider</item>
+        <item name="nodText">@color/blue_text</item>
+        <item name="nodMuted">@color/blue_muted</item>
+        <item name="nodAccent">@color/blue_accent</item>
+        <item name="nodOnAccent">@color/blue_onAccent</item>
+        <item name="nodFabIdle">@color/blue_fabIdle</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
     <!-- fenêtre de partage : transparente, s'affiche par-dessus l'appli d'origine -->
     <style name="Theme.OpenDM.Share" parent="Theme.OpenDM">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <style name="Theme.OpenDM.Share.Blue" parent="Theme.OpenDM.Blue">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>

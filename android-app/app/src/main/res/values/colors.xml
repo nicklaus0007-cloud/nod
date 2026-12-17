@@ -4,17 +4,33 @@
     <color name="nod_cobalt">#1D5FD6</color>
     <color name="nod_white">#FFFFFF</color>
     <color name="nod_charcoal">#181C20</color>
+
+    <!-- Thème CLAIR (60-30-10) : 60 blanc, 30 gris froid, 10 cobalt -->
     <color name="bg">#FFFFFF</color>
-    <color name="surface">#F1F4FA</color>
-    <color name="pill">#E8EDF7</color>
+    <color name="surface">#F3F5F8</color>
+    <color name="pill">#EBEEF3</color>
+    <color name="divider">#E2E6EC</color>
     <color name="text">#181C20</color>
-    <color name="muted">#5F6B7A</color>
+    <color name="muted">#5F6670</color>
     <color name="accent">#1D5FD6</color>
-    <color name="divider">#D6DDE8</color>
+    <color name="onAccent">#FFFFFF</color>
     <color name="fabIdle">#9AA3AF</color>
+
+    <!-- couleurs d'état (hors règle 60-30-10 : elles signalent, elles ne décorent pas) -->
     <color name="fabHot">#EF4444</color>
     <color name="ok">#16A34A</color>
     <color name="err">#DC2626</color>
     <color name="banner">#FDE2DE</color>
     <bool name="lightBars">true</bool>
+
+    <!-- Thème BLEU NOD : 60 bleu nuit tiré du cobalt, 30 cobalt plus clair, 10 blanc -->
+    <color name="blue_bg">#0B1B3F</color>
+    <color name="blue_surface">#12275A</color>
+    <color name="blue_pill">#1A3370</color>
+    <color name="blue_divider">#22407F</color>
+    <color name="blue_text">#FFFFFF</color>
+    <color name="blue_muted">#A8BAE2</color>
+    <color name="blue_accent">#FFFFFF</color>
+    <color name="blue_onAccent">#1D5FD6</color>
+    <color name="blue_fabIdle">#3B5594</color>
 </resources>

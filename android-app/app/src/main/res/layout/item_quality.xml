@@ -5,10 +5,10 @@
     android:layout_width="match_parent"
     android:layout_height="86dp"
     android:layout_margin="6dp"
-    app:cardBackgroundColor="@color/bg"
+    app:cardBackgroundColor="?attr/nodBg"
     app:cardCornerRadius="12dp"
     app:cardElevation="0dp"
-    app:strokeColor="@color/divider"
+    app:strokeColor="?attr/nodDivider"
     app:strokeWidth="2dp">
 
     <LinearLayout
@@ -22,7 +22,7 @@
             android:fontFamily="@font/nod_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="@color/text"
+            android:textColor="?attr/nodText"
             android:textSize="21sp"
             android:textStyle="bold" />
 
@@ -30,7 +30,7 @@
             android:id="@+id/qSize"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="@color/muted"
+            android:textColor="?attr/nodMuted"
             android:textSize="14sp" />
     </LinearLayout>
 
@@ -44,5 +44,5 @@
         android:padding="3dp"
         android:src="@drawable/ic_check"
         android:visibility="gone"
-        app:tint="#FFFFFF" />
+        app:tint="?attr/nodOnAccent" />
 </com.google.android.material.card.MaterialCardView>

@@ -22,7 +22,7 @@ class App : Application() {
         instance = this
         // le moteur Firefox lance ses propres processus : on n'initialise l'appli que dans le processus principal
         if (getProcessName() != packageName) return
-        AppCompatDelegate.setDefaultNightMode(Settings.themeMode)
+        AppCompatDelegate.setDefaultNightMode(NodTheme.nightMode(Settings.themeMode))
         createChannel()
         DownloadStore.load(this)
         thread(name = "opendm-init") {

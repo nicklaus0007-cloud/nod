@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        NodTheme.apply(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
@@ -457,7 +458,7 @@ class MainActivity : AppCompatActivity() {
             val v = TextView(this)
             v.text = t
             v.setPadding(0, pad, 0, 4)
-            v.setTextColor(ContextCompat.getColor(this, R.color.muted))
+            v.setTextColor(this.nc(R.attr.nodMuted))
             box.addView(v)
         }
         var pendingEngine: String? = null
@@ -489,13 +490,14 @@ class MainActivity : AppCompatActivity() {
         val themeTitle = TextView(this)
         themeTitle.text = "Thème"
         themeTitle.setPadding(0, pad, 0, 4)
-        themeTitle.setTextColor(ContextCompat.getColor(this, R.color.muted))
+        themeTitle.setTextColor(this.nc(R.attr.nodMuted))
         box.addView(themeTitle)
         val rg = RadioGroup(this)
         val modes = listOf(
-            AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to "Comme le téléphone",
-            AppCompatDelegate.MODE_NIGHT_NO to "Clair",
-            AppCompatDelegate.MODE_NIGHT_YES to "Sombre",
+            NodTheme.SYSTEM to "Comme le téléphone (Clair ou Noir)",
+            NodTheme.LIGHT to "Clair",
+            NodTheme.DARK to "Noir",
+            NodTheme.BLUE to "Bleu NOD",
         )
         modes.forEachIndexed { i, (mode, label) ->
             val rb = RadioButton(this)
@@ -506,15 +508,18 @@ class MainActivity : AppCompatActivity() {
         }
         rg.setOnCheckedChangeListener { _, checkedId ->
             val mode = modes[checkedId - 1000].first
+            val before = Settings.themeMode
             Settings.themeMode = mode
-            AppCompatDelegate.setDefaultNightMode(mode)
+            val night = NodTheme.nightMode(mode)
+            if (AppCompatDelegate.getDefaultNightMode() != night) AppCompatDelegate.setDefaultNightMode(night)
+            else if (before == NodTheme.BLUE || mode == NodTheme.BLUE) recreate()
         }
         box.addView(rg)
 
         val engine = TextView(this)
         engine.text = Engine.status
         engine.setPadding(0, pad, 0, 0)
-        engine.setTextColor(ContextCompat.getColor(this, R.color.muted))
+        engine.setTextColor(this.nc(R.attr.nodMuted))
         box.addView(engine)
 
         val scroll = android.widget.ScrollView(this)

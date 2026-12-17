@@ -21,7 +21,7 @@
             android:id="@+id/thumbD"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/pill"
+            android:background="?attr/nodPill"
             android:scaleType="centerCrop" />
 
         <TextView
@@ -50,7 +50,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="2"
-            android:textColor="@color/text"
+            android:textColor="?attr/nodText"
             android:textSize="16sp"
             android:textStyle="bold" />
 
@@ -66,14 +66,14 @@
                 android:layout_width="20dp"
                 android:layout_height="20dp"
                 android:src="@drawable/ic_movie"
-                app:tint="@color/muted" />
+                app:tint="?attr/nodMuted" />
 
             <TextView
                 android:id="@+id/sizeD"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
-                android:textColor="@color/muted"
+                android:textColor="?attr/nodMuted"
                 android:textSize="15sp" />
         </LinearLayout>
     </LinearLayout>
@@ -85,5 +85,5 @@
         android:background="?attr/selectableItemBackgroundBorderless"
         android:contentDescription="Options"
         android:src="@drawable/ic_more"
-        app:tint="@color/muted" />
+        app:tint="?attr/nodMuted" />
 </LinearLayout>

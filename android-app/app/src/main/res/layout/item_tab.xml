@@ -24,7 +24,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="@color/text"
+            android:textColor="?attr/nodText"
             android:textSize="19sp" />
 
         <ImageButton
@@ -34,7 +34,7 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Fermer l'onglet"
             android:src="@drawable/ic_close"
-            app:tint="@color/text" />
+            app:tint="?attr/nodText" />
     </LinearLayout>
 
     <LinearLayout
@@ -57,7 +57,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="@color/muted"
+            android:textColor="?attr/nodMuted"
             android:textSize="15sp" />
     </LinearLayout>
 </LinearLayout>

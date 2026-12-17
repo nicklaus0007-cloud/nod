@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- identité NOD : bleu cobalt, blanc pur, charbon profond -->
-    <color name="bg">#181C20</color>
-    <color name="surface">#20252C</color>
-    <color name="pill">#2A3039</color>
-    <color name="text">#F4F6F9</color>
-    <color name="muted">#97A3B4</color>
+    <!-- Thème NOIR (60-30-10) : 60 noir pur (écrans OLED), 30 gris très sombre, 10 cobalt éclairci -->
+    <color name="bg">#000000</color>
+    <color name="surface">#121214</color>
+    <color name="pill">#1C1C1F</color>
+    <color name="divider">#26262A</color>
+    <color name="text">#F2F2F3</color>
+    <color name="muted">#8E8E93</color>
     <color name="accent">#3E7BE8</color>
-    <color name="divider">#323A45</color>
-    <color name="fabIdle">#4A5260</color>
+    <color name="onAccent">#FFFFFF</color>
+    <color name="fabIdle">#3A3A3F</color>
     <color name="fabHot">#EF4444</color>
     <color name="ok">#4ADE80</color>
     <color name="err">#F87171</color>

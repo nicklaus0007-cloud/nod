@@ -15,7 +15,7 @@
         android:id="@+id/thumbP"
         android:layout_width="120dp"
         android:layout_height="68dp"
-        android:background="@color/pill"
+        android:background="?attr/nodPill"
         android:scaleType="centerCrop" />
 
     <LinearLayout
@@ -38,7 +38,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="@color/text"
+                android:textColor="?attr/nodText"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -49,7 +49,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Annuler"
                 android:src="@drawable/ic_close"
-                app:tint="@color/accent" />
+                app:tint="?attr/nodMuted" />
         </LinearLayout>
 
         <org.opendm.app.SegmentedProgressView
@@ -75,14 +75,14 @@
                     android:id="@+id/sizeP"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:textColor="@color/muted"
+                    android:textColor="?attr/nodMuted"
                     android:textSize="14sp" />
 
                 <TextView
                     android:id="@+id/speedP"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:textColor="@color/accent"
+                    android:textColor="?attr/nodText"
                     android:textSize="15sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -94,7 +94,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Pause"
                 android:src="@drawable/ic_pause"
-                app:tint="@color/accent" />
+                app:tint="?attr/nodAccent" />
         </LinearLayout>
 
         <TextView
@@ -103,7 +103,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="4"
-            android:textColor="@color/muted"
+            android:textColor="?attr/nodMuted"
             android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>

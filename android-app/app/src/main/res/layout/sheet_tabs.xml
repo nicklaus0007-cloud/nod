@@ -17,7 +17,7 @@
             android:layout_weight="1"
             android:fontFamily="@font/nod_title"
             android:text="Onglets"
-            android:textColor="@color/text"
+            android:textColor="?attr/nodText"
             android:textSize="28sp" />
 
         <com.google.android.material.button.MaterialButton
@@ -42,6 +42,6 @@
         android:layout_height="60dp"
         android:layout_marginTop="12dp"
         android:text="Fermer les autres onglets"
-        android:textColor="@color/text"
+        android:textColor="?attr/nodText"
         android:textSize="16sp" />
 </LinearLayout>

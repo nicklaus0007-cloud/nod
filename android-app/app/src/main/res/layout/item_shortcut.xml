@@ -18,7 +18,7 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:gravity="center"
-            android:textColor="@color/text"
+            android:textColor="?attr/nodText"
             android:textSize="24sp"
             android:textStyle="bold" />
 
@@ -36,6 +36,6 @@
         android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:textColor="@color/text"
+        android:textColor="?attr/nodText"
         android:textSize="14sp" />
 </LinearLayout>

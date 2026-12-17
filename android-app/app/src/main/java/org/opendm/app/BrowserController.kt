@@ -79,8 +79,8 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
         }
         address.setOnFocusChangeListener { _, _ -> updateUrlButton() }
         // tirer la page vers le bas pour rafraîchir
-        swipe.setColorSchemeColors(ContextCompat.getColor(act, R.color.accent))
-        swipe.setProgressBackgroundColorSchemeColor(ContextCompat.getColor(act, R.color.surface))
+        swipe.setColorSchemeColors(act.nc(R.attr.nodAccent))
+        swipe.setProgressBackgroundColorSchemeColor(act.nc(R.attr.nodSurface))
         swipe.setOnChildScrollUpCallback { _, _ -> destroyed || tab.home || !tab.atTop() }
         swipe.setOnRefreshListener {
             reload()
@@ -110,7 +110,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
 
     private fun refreshAdblockIcon() {
         adblockBtn.imageTintList = ColorStateList.valueOf(
-            ContextCompat.getColor(act, if (Settings.adblock) R.color.fabHot else R.color.muted)
+            if (Settings.adblock) ContextCompat.getColor(act, R.color.fabHot) else act.nc(R.attr.nodMuted)
         )
     }
 
@@ -220,7 +220,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
             val host = Uri.parse(url).host
             val icon = row.findViewById<ImageView>(R.id.tabIcon)
             if (host != null) Thumbs.load(icon, "fav:$host") { Thumbs.url(Thumbs.favicon(host)) } else icon.setImageResource(R.drawable.ic_home)
-            if (i == current) row.backgroundTintList = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(act, R.color.pill))
+            if (i == current) row.backgroundTintList = android.content.res.ColorStateList.valueOf(act.nc(R.attr.nodPill))
             row.findViewById<TextView>(R.id.tabTitle).setTypeface(null, if (i == current) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
             row.setOnClickListener { current = i; showCurrent(); closeDrawer() }
             row.findViewById<ImageButton>(R.id.tabClose).setOnClickListener { closeTab(i); fillDrawer() }
@@ -488,7 +488,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
         val href = t.info.optString("href").ifBlank { t.url ?: "" }
         val captured = t.sniffed.isNotEmpty() || pageSrcs(t).isNotEmpty() || t.info.optString("vid").isNotBlank() ||
             t.info.optBoolean("playing") || isKnownVideoPage(href)
-        fab.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(act, if (captured) R.color.fabHot else R.color.fabIdle))
+        fab.backgroundTintList = ColorStateList.valueOf(if (captured) ContextCompat.getColor(act, R.color.fabHot) else act.nc(R.attr.nodFabIdle))
         if (captured && !wasCaptured) {
             fab.animate().scaleX(1.2f).scaleY(1.2f).setDuration(160).withEndAction {
                 fab.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
@@ -553,7 +553,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
 
         fun label(text: String, top: Int = pad) = TextView(act).apply {
             this.text = text; setPadding(0, top, 0, 6)
-            setTextColor(ContextCompat.getColor(act, R.color.muted))
+            setTextColor(act.nc(R.attr.nodMuted))
         }
 
         fun refresh() {
@@ -562,7 +562,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
             ctl.list().accept({ list ->
                 App.main.post {
                     val mine = (list ?: emptyList()).filter { e -> e.id != "opendm@opendm.org" }
-                    if (mine.isEmpty()) box.addView(TextView(act).apply { text = "Aucune extension pour l'instant"; setTextColor(ContextCompat.getColor(act, R.color.text)) })
+                    if (mine.isEmpty()) box.addView(TextView(act).apply { text = "Aucune extension pour l'instant"; setTextColor(act.nc(R.attr.nodText)) })
                     for (e in mine) {
                         val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
                         val sw = com.google.android.material.materialswitch.MaterialSwitch(act).apply {

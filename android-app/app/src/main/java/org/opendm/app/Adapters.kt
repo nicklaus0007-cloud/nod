@@ -63,7 +63,7 @@ class ProgressAdapter(
         thumbFor(h.thumb, it)
         h.bar.segments = if (it.connections > 1) it.connections else 1
         h.bar.progress = it.progress
-        h.status.setTextColor(ContextCompat.getColor(ctx, R.color.muted))
+        h.status.setTextColor(ctx.nc(R.attr.nodMuted))
         h.toggle.visibility = View.VISIBLE
         when (it.status) {
             DlItem.STATUS_RUNNING, DlItem.STATUS_QUEUED, DlItem.STATUS_WAITING -> {
@@ -173,7 +173,7 @@ class QualityAdapter(
         h.size.text = Probe.fmtSize(o.size).ifBlank { if (o.mode == "audio") "Audio" else "Taille ?" }
         val sel = position == selected
         h.check.visibility = if (sel) View.VISIBLE else View.GONE
-        h.card.strokeColor = ContextCompat.getColor(ctx, if (sel) R.color.accent else R.color.divider)
+        h.card.strokeColor = ctx.nc(if (sel) R.attr.nodAccent else R.attr.nodDivider)
         h.card.setOnClickListener {
             val old = selected
             selected = h.bindingAdapterPosition

@@ -19,7 +19,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="PROGRESSION"
-                android:textColor="@color/text"
+                android:textColor="?attr/nodText"
                 android:fontFamily="@font/nod_title"
                 android:textSize="26sp" />
 
@@ -30,20 +30,20 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Menu"
                 android:src="@drawable/ic_more"
-                app:tint="@color/text" />
+                app:tint="?attr/nodText" />
         </LinearLayout>
         <TextView
             android:id="@+id/wifiBanner"
             android:layout_width="match_parent"
             android:layout_height="64dp"
-            android:background="@color/accent"
+            android:background="?attr/nodAccent"
             android:drawableStart="@drawable/ic_wifi"
             android:drawablePadding="20dp"
-            android:drawableTint="#FFFFFF"
+            android:drawableTint="?attr/nodOnAccent"
             android:gravity="center_vertical"
             android:paddingStart="24dp"
             android:text="En attente du Wi-Fi"
-            android:textColor="#FFFFFF"
+            android:textColor="?attr/nodOnAccent"
             android:textSize="18sp"
             android:visibility="gone" />
 
@@ -72,14 +72,14 @@
                     android:layout_height="96dp"
                     android:alpha="0.35"
                     android:src="@drawable/ic_download"
-                    app:tint="@color/muted" />
+                    app:tint="?attr/nodMuted" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:text="Aucun téléchargement en cours"
-                    android:textColor="@color/muted"
+                    android:textColor="?attr/nodMuted"
                     android:textSize="20sp" />
 
                 <com.google.android.material.button.MaterialButton

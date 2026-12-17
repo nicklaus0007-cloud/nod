@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- couleurs NOD résolues selon le thème (Clair, Noir, Bleu NOD) -->
+    <attr name="nodBg" format="color" />        <!-- 60 % : le fond -->
+    <attr name="nodSurface" format="color" />   <!-- 30 % : cartes, barres -->
+    <attr name="nodPill" format="color" />      <!-- 30 % : champs, puces, sélection -->
+    <attr name="nodDivider" format="color" />
+    <attr name="nodText" format="color" />
+    <attr name="nodMuted" format="color" />
+    <attr name="nodAccent" format="color" />    <!-- 10 % : la seule couleur d'action -->
+    <attr name="nodOnAccent" format="color" />  <!-- texte et icônes posés sur l'accent -->
+    <attr name="nodFabIdle" format="color" />
+</resources>

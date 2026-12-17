@@ -19,7 +19,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="TERMINÉ"
-                android:textColor="@color/text"
+                android:textColor="?attr/nodText"
                 android:fontFamily="@font/nod_title"
                 android:textSize="26sp" />
 
@@ -30,7 +30,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Menu"
                 android:src="@drawable/ic_more"
-                app:tint="@color/text" />
+                app:tint="?attr/nodText" />
         </LinearLayout>
         <FrameLayout
             android:layout_width="match_parent"
@@ -50,7 +50,7 @@
                 android:layout_height="match_parent"
                 android:gravity="center"
                 android:text="Aucun fichier téléchargé"
-                android:textColor="@color/muted"
+                android:textColor="?attr/nodMuted"
                 android:textSize="20sp" />
         </FrameLayout>
 </LinearLayout>

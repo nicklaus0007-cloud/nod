@@ -30,7 +30,7 @@
                 android:background="@drawable/bg_tabcount"
                 android:gravity="center"
                 android:text="1"
-                android:textColor="@color/text"
+                android:textColor="?attr/nodText"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -42,7 +42,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Accueil"
                 android:src="@drawable/ic_home"
-                app:tint="@color/text" />
+                app:tint="?attr/nodText" />
 
             <FrameLayout
                 android:layout_width="0dp"
@@ -62,8 +62,8 @@
                     android:paddingEnd="40dp"
                     android:selectAllOnFocus="true"
                     android:singleLine="true"
-                    android:textColor="@color/text"
-                    android:textColorHint="@color/muted"
+                    android:textColor="?attr/nodText"
+                    android:textColorHint="?attr/nodMuted"
                     android:textSize="15sp" />
 
                 <ImageButton
@@ -74,7 +74,7 @@
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Recharger"
                     android:src="@drawable/ic_refresh"
-                    app:tint="@color/text" />
+                    app:tint="?attr/nodText" />
             </FrameLayout>
 
             <ImageButton
@@ -92,7 +92,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Menu"
                 android:src="@drawable/ic_more"
-                app:tint="@color/text" />
+                app:tint="?attr/nodText" />
         </LinearLayout>
 
         <ProgressBar
@@ -101,7 +101,7 @@
             android:layout_width="match_parent"
             android:layout_height="3dp"
             android:max="100"
-            android:progressTint="@color/accent"
+            android:progressTint="?attr/nodAccent"
             android:visibility="invisible" />
 
         <FrameLayout
@@ -125,7 +125,7 @@
                 android:id="@+id/homeView"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="@color/bg"
+                android:background="?attr/nodBg"
                 android:fillViewport="true">
 
                 <LinearLayout
@@ -157,7 +157,7 @@
                             android:layout_marginTop="8dp"
                             android:fontFamily="@font/nod_title"
                             android:text="NOD"
-                            android:textColor="@color/text"
+                            android:textColor="?attr/nodText"
                             android:textSize="34sp"
                             android:textStyle="bold" />
 
@@ -167,7 +167,7 @@
                             android:fontFamily="@font/nod_body"
                             android:letterSpacing="0.18"
                             android:text="NEW OPEN DOWNLOAD"
-                            android:textColor="@color/muted"
+                            android:textColor="?attr/nodMuted"
                             android:textSize="12sp" />
                     </LinearLayout>
 
@@ -192,8 +192,8 @@
                             android:imeOptions="actionGo"
                             android:inputType="textUri"
                             android:singleLine="true"
-                            android:textColor="@color/text"
-                            android:textColorHint="@color/muted"
+                            android:textColor="?attr/nodText"
+                            android:textColorHint="?attr/nodMuted"
                             android:textSize="17sp" />
 
                         <ImageButton
@@ -203,7 +203,7 @@
                             android:background="?attr/selectableItemBackgroundBorderless"
                             android:contentDescription="Aller"
                             android:src="@drawable/ic_search"
-                            app:tint="@color/text" />
+                            app:tint="?attr/nodText" />
                     </LinearLayout>
 
                     <HorizontalScrollView
@@ -228,7 +228,7 @@
                         android:layout_marginStart="20dp"
                         android:layout_marginTop="24dp"
                         android:text="Sites web récemment utilisés"
-                        android:textColor="@color/muted"
+                        android:textColor="?attr/nodMuted"
                         android:textSize="16sp" />
 
                     <GridLayout
@@ -266,7 +266,7 @@
         android:layout_marginBottom="28dp"
         android:contentDescription="Télécharger la vidéo"
         android:src="@drawable/ic_download"
-        app:backgroundTint="@color/fabIdle"
+        app:backgroundTint="?attr/nodFabIdle"
         app:borderWidth="0dp"
         app:fabCustomSize="68dp"
         app:maxImageSize="34dp"
@@ -280,7 +280,7 @@
         android:layout_width="320dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
-        android:background="@color/bg"
+        android:background="?attr/nodBg"
         android:clickable="true"
         android:focusable="true"
         android:orientation="vertical"
@@ -301,7 +301,7 @@
                 android:layout_weight="1"
                 android:fontFamily="@font/nod_title"
                 android:text="Onglets"
-                android:textColor="@color/text"
+                android:textColor="?attr/nodText"
                 android:textSize="28sp" />
 
             <com.google.android.material.button.MaterialButton
@@ -330,7 +330,7 @@
             android:layout_height="1dp"
             android:layout_marginTop="8dp"
             android:layout_marginBottom="12dp"
-            android:background="@color/divider" />
+            android:background="?attr/nodDivider" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -348,7 +348,7 @@
                 app:icon="@drawable/ic_arrow_back"
                 app:iconGravity="textStart"
                 app:iconPadding="0dp"
-                app:iconTint="@color/text" />
+                app:iconTint="?attr/nodText" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnDrawerForward"
@@ -361,7 +361,7 @@
                 app:icon="@drawable/ic_arrow_forward"
                 app:iconGravity="textStart"
                 app:iconPadding="0dp"
-                app:iconTint="@color/text" />
+                app:iconTint="?attr/nodText" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
@@ -371,7 +371,7 @@
             android:layout_height="56dp"
             android:layout_marginTop="10dp"
             android:text="Fermer les autres onglets"
-            android:textColor="@color/text"
+            android:textColor="?attr/nodText"
             android:textSize="16sp" />
     </LinearLayout>
 </androidx.drawerlayout.widget.DrawerLayout>

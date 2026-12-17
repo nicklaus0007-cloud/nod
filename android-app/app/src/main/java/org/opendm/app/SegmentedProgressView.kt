@@ -21,8 +21,8 @@ class SegmentedProgressView @JvmOverloads constructor(
     var segments: Int = 1
         set(v) { field = v.coerceIn(1, 16); invalidate() }
 
-    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ContextCompat.getColor(context, R.color.divider) }
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ContextCompat.getColor(context, R.color.accent) }
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.nc(R.attr.nodDivider) }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.nc(R.attr.nodAccent) }
     private val rect = RectF()
 
     override fun onDraw(canvas: Canvas) {

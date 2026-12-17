@@ -12,6 +12,7 @@ import androidx.appcompat.app.AppCompatActivity
 class ShareActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        NodTheme.apply(this, translucent = true)
         super.onCreate(savedInstanceState)
         val text = when (intent?.action) {
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
