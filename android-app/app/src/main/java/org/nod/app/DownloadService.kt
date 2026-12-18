@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.app.Notification
 import android.app.NotificationManager
@@ -26,7 +26,7 @@ import java.util.concurrent.Executors
 
 /**
  * Service de premier plan : exécute les téléchargements (yt-dlp + aria2c en 16 connexions),
- * gère pause / reprise / Wi-Fi uniquement et range les fichiers dans Téléchargements/OpenDM.
+ * gère pause / reprise / Wi-Fi uniquement et range les fichiers dans Téléchargements/NOD.
  */
 class DownloadService : Service() {
 
@@ -61,7 +61,7 @@ class DownloadService : Service() {
         foreground = true
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenDM::dl").apply {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NOD::dl").apply {
                 setReferenceCounted(false)
                 acquire(6 * 3600_000L)
             }
@@ -332,9 +332,9 @@ class DownloadService : Service() {
     }
 
     companion object {
-        const val ACTION_START = "org.opendm.START"
-        const val ACTION_CANCEL = "org.opendm.CANCEL"
-        const val ACTION_PAUSE = "org.opendm.PAUSE"
+        const val ACTION_START = "org.nod.START"
+        const val ACTION_CANCEL = "org.nod.CANCEL"
+        const val ACTION_PAUSE = "org.nod.PAUSE"
         const val EXTRA_ID = "id"
         private const val NOTIF_ID = 4242
 

@@ -3,7 +3,7 @@
   "name": "NOD",
   "version": "1.0",
   "description": "Détection des vidéos et bloqueur de pubs de NOD",
-  "browser_specific_settings": { "gecko": { "id": "opendm@opendm.org" } },
+  "browser_specific_settings": { "gecko": { "id": "nod@nod.app" } },
   "permissions": [
     "nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons",
     "webRequest", "webRequestBlocking", "cookies", "tabs", "<all_urls>"

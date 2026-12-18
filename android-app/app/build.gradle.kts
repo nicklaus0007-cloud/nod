@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "org.opendm.app"
+    namespace = "org.nod.app"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "org.opendm.downloader"
+        applicationId = "org.nod.downloader"
         minSdk = 29
         targetSdk = 34
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() + 100
@@ -20,19 +20,18 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("opendm.jks")
-            storePassword = "opendm2026"
-            keyAlias = "opendm"
-            keyPassword = "opendm2026"
+            // La clé reste hors du dépôt : elle est fournie par des variables d'environnement
+            System.getenv("NOD_KEYSTORE_FILE")?.let { storeFile = file(it) }
+            storeType = "pkcs12"
+            storePassword = System.getenv("NOD_KEYSTORE_PASSWORD")
+            keyAlias = "nod"
+            keyPassword = System.getenv("NOD_KEYSTORE_PASSWORD")
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
-        }
-        debug {
             signingConfig = signingConfigs.getByName("release")
         }
     }

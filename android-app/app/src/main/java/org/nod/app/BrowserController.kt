@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -590,7 +590,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
             box.addView(label("Installées", 0))
             ctl.list().accept({ list ->
                 App.main.post {
-                    val mine = (list ?: emptyList()).filter { e -> e.id != "opendm@opendm.org" }
+                    val mine = (list ?: emptyList()).filter { e -> e.id != "nod@nod.app" }
                     if (mine.isEmpty()) box.addView(TextView(act).apply { text = "Aucune extension pour l'instant"; setTextColor(act.nc(R.attr.nodText)) })
                     for (e in mine) {
                         val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }

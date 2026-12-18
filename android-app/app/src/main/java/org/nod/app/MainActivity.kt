@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.Manifest
 import android.content.ClipboardManager

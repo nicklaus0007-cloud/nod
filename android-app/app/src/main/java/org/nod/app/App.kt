@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.app.Application
 import android.app.NotificationChannel
@@ -25,7 +25,7 @@ class App : Application() {
         AppCompatDelegate.setDefaultNightMode(NodTheme.nightMode(Settings.themeMode))
         createChannel()
         DownloadStore.load(this)
-        thread(name = "opendm-init") {
+        thread(name = "nod-init") {
             try {
                 Engine.ensureInit(this)
                 Engine.autoUpdate(this, force = false)
@@ -42,7 +42,7 @@ class App : Application() {
     }
 
     companion object {
-        const val CHANNEL_ID = "opendm_downloads"
+        const val CHANNEL_ID = "nod_downloads"
         lateinit var instance: App
             private set
         val main = Handler(Looper.getMainLooper())

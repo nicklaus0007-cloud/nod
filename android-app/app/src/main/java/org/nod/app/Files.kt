@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 /** Fichiers « simples » (GIF, images, documents, archives) téléchargés tels quels, sans yt-dlp. */
 object Files {

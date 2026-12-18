@@ -52,7 +52,7 @@
                 app:tint="?attr/nodInfo" />
         </LinearLayout>
 
-        <org.opendm.app.SegmentedProgressView
+        <org.nod.app.SegmentedProgressView
             android:id="@+id/barP"
             android:layout_width="match_parent"
             android:layout_height="7dp"

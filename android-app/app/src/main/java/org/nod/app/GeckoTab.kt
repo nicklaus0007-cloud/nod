@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.content.Context
 import android.util.Log
@@ -13,7 +13,7 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
 
-/** Moteur Firefox (GeckoView) partagé par tous les onglets + extension intégrée OpenDM. */
+/** Moteur Firefox (GeckoView) partagé par tous les onglets + extension intégrée NOD. */
 object Gecko {
     private var runtime: GeckoRuntime? = null
     var ext: WebExtension? = null
@@ -31,7 +31,7 @@ object Gecko {
             ): GeckoResult<WebExtension.PermissionPromptResponse>? =
                 GeckoResult.fromValue(WebExtension.PermissionPromptResponse(true, false, false))
         })
-        r.webExtensionController.ensureBuiltIn("resource://android/assets/opendm-ext/", "opendm@opendm.org").accept(
+        r.webExtensionController.ensureBuiltIn("resource://android/assets/nod-ext/", "nod@nod.app").accept(
             { e ->
                 if (e != null) {
                     ext = e
@@ -39,7 +39,7 @@ object Gecko {
                     App.main.post { copy.forEach { cb -> cb(e) } }
                 }
             },
-            { t -> Log.e("OpenDM", "Extension intégrée", t) },
+            { t -> Log.e("NOD", "Extension intégrée", t) },
         )
         return r
     }
@@ -170,7 +170,7 @@ class GeckoTab(ctx: Context, host: Host) : EngineTab(host) {
         })
         session.open(Gecko.runtime(ctx))
         gv.setSession(session)
-        Gecko.withExt { e -> session.webExtensionController.setMessageDelegate(e, messageDelegate, "opendm") }
+        Gecko.withExt { e -> session.webExtensionController.setMessageDelegate(e, messageDelegate, "nod") }
     }
 
     private fun flushInspect() {

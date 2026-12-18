@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.OpenDM" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.NOD" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="nodBg">@color/bg</item>
         <item name="nodSurface">@color/surface</item>
         <item name="nodPill">@color/pill</item>
@@ -122,7 +122,7 @@
 
 
     <!-- Thème BLEU NOD : même structure, palette bleu nuit, toujours en mode sombre -->
-    <style name="Theme.OpenDM.Blue" parent="Theme.OpenDM">
+    <style name="Theme.NOD.Blue" parent="Theme.NOD">
         <item name="nodBg">@color/blue_bg</item>
         <item name="nodSurface">@color/blue_surface</item>
         <item name="nodPill">@color/blue_pill</item>
@@ -138,7 +138,7 @@
     </style>
 
     <!-- fenêtre de partage : transparente, s'affiche par-dessus l'appli d'origine -->
-    <style name="Theme.OpenDM.Share" parent="Theme.OpenDM">
+    <style name="Theme.NOD.Share" parent="Theme.NOD">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
@@ -147,7 +147,7 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
-    <style name="Theme.OpenDM.Share.Blue" parent="Theme.OpenDM.Blue">
+    <style name="Theme.NOD.Share.Blue" parent="Theme.NOD.Blue">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>

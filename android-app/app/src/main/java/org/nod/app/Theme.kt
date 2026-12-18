@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.app.Activity
 import android.content.Context
@@ -31,6 +31,6 @@ object NodTheme {
     /** À appeler avant super.onCreate / setContentView. */
     fun apply(a: Activity, translucent: Boolean = false) {
         if (Settings.themeMode == BLUE)
-            a.setTheme(if (translucent) R.style.Theme_OpenDM_Share_Blue else R.style.Theme_OpenDM_Blue)
+            a.setTheme(if (translucent) R.style.Theme_NOD_Share_Blue else R.style.Theme_NOD_Blue)
     }
 }

@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.net.Uri
 import android.webkit.CookieManager

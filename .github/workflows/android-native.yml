@@ -1,4 +1,4 @@
-name: OpenDM Android (natif)
+name: NOD Android (natif)
 
 on:
   push:
@@ -25,16 +25,30 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
+      - name: Préparer la clé de signature
+        env:
+          NOD_KEYSTORE_BASE64: ${{ secrets.NOD_KEYSTORE_BASE64 }}
+          NOD_KEYSTORE_PASSWORD: ${{ secrets.NOD_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$NOD_KEYSTORE_BASE64" ] || [ -z "$NOD_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Secrets NOD_KEYSTORE_BASE64 et NOD_KEYSTORE_PASSWORD manquants"
+            exit 1
+          fi
+          printf '%s' "$NOD_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/nod-release.p12"
+
       - name: Compiler l'APK
+        env:
+          NOD_KEYSTORE_FILE: ${{ runner.temp }}/nod-release.p12
+          NOD_KEYSTORE_PASSWORD: ${{ secrets.NOD_KEYSTORE_PASSWORD }}
         run: gradle -p android-app assembleRelease --stacktrace
 
       - name: Renommer
-        run: cp android-app/app/build/outputs/apk/release/app-release.apk OpenDM.apk
+        run: cp android-app/app/build/outputs/apk/release/app-release.apk NOD.apk
 
       - name: Publier la release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-${{ github.run_number }}
-          name: OpenDM Android ${{ github.run_number }}
-          files: OpenDM.apk
+          name: NOD Android ${{ github.run_number }}
+          files: NOD.apk
           prerelease: false

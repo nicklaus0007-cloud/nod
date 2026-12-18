@@ -1,4 +1,4 @@
-// OpenDM : bloque les pubs et repère les vidéos chargées par les pages (moteur Firefox)
+// NOD : bloque les pubs et repère les vidéos chargées par les pages (moteur Firefox)
 let adblock = true;
 const AD_HOSTS = new Set([
   "doubleclick.net","googlesyndication.com","googleadservices.com","adservice.google.com",

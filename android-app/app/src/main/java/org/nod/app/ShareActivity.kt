@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.content.Intent
 import android.os.Bundle
@@ -7,7 +7,7 @@ import androidx.appcompat.app.AppCompatActivity
 
 /**
  * Reçoit les liens partagés depuis Instagram, TikTok, X, YouTube…
- * et affiche le choix de qualité par-dessus l'appli d'origine (sans ouvrir OpenDM en entier).
+ * et affiche le choix de qualité par-dessus l'appli d'origine (sans ouvrir NOD en entier).
  */
 class ShareActivity : AppCompatActivity() {
 

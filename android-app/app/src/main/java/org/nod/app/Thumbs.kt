@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.content.Context
 import android.graphics.Bitmap

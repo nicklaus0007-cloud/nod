@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 /** Nettoie les titres de pages pour en faire de vrais noms de fichiers. */
 object Titles {

@@ -1,8 +1,8 @@
-// OpenDM : analyse la page (lecteur vidéo, sources) et dialogue avec l'appli
+// NOD : analyse la page (lecteur vidéo, sources) et dialogue avec l'appli
 let port = null;
 function connect() {
   try {
-    port = browser.runtime.connectNative("opendm");
+    port = browser.runtime.connectNative("nod");
     port.onMessage.addListener(onMsg);
     port.onDisconnect.addListener(() => { port = null; });
   } catch (e) { port = null; }

@@ -1,4 +1,4 @@
-package org.opendm.app
+package org.nod.app
 
 import android.app.Application
 import com.yausername.youtubedl_android.YoutubeDL
