@@ -452,6 +452,30 @@ async fn take_pending_intercept(
     Ok(state.engine.take_pending_intercept().await)
 }
 
+#[tauri::command]
+async fn show_monitor(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let win = match app.get_webview_window("monitor") {
+            Some(win) => win,
+            None => {
+                let win = tauri::WebviewWindowBuilder::new(
+                    &app, "monitor", tauri::WebviewUrl::App("index.html".into()))
+                    .title("NOD — Suivi des transferts")
+                    .inner_size(390.0, 360.0).min_inner_size(320.0, 190.0)
+                    .always_on_top(true).visible(false)
+                    .build().map_err(|e| e.to_string())?;
+                restore_geometry(&win, true);
+                win
+            }
+        };
+        win.show().map_err(|e| e.to_string())?;
+        win.unminimize().map_err(|e| e.to_string())?;
+        win.set_focus().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Runtime vivant pendant toute la durée de l'appli (pont HTTP, tâches de fond).
@@ -701,6 +725,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            show_monitor,
             get_tool_status,
             get_config,
             update_config,

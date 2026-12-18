@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
-  Search, ArrowUp, ListFilter,
+  Search, ArrowUp, ListFilter, PictureInPicture2,
   Plus,
   Pause,
   Play,
@@ -423,6 +423,9 @@ export function App() {
                 onClick={() => changeVisible(true)}><Pause size={15}/></button>
               <button className="btn btn-icon" title="Reprendre les fichiers visibles en pause" disabled={working || !filtered.some(t => t.stage === "paused")}
                 onClick={() => changeVisible(false)}><Play size={15}/></button>
+              {isDesktopApp() && <button className="btn btn-icon" title="Suivi flottant des transferts"
+                onClick={() => api.showMonitor().catch(() => setQueueError("Impossible d’ouvrir le suivi."))}>
+                <PictureInPicture2 size={16}/></button>}
               <button className="btn btn-icon" title="Liste compacte" aria-pressed={compact}
                 onClick={() => setCompact(!compact)}><ListFilter size={15}/></button>
             </div>

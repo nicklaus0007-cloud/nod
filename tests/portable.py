@@ -237,6 +237,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             for path, headers in [
                 ("downloads", {}),
                 ("config", {"Origin": "https://example.test"}),
+                ("config", {"Origin": "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+                ("downloads", {"Origin": "chrome-extension://enlmlckoogogingogokahnidoohokhog"}),
                 ("downloads", {"Origin": "moz-extension://01234567-89ab-cdef-0123-456789abcdef"}),
             ]:
                 try:
@@ -247,6 +249,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             browser = {"Origin": "moz-extension://01234567-89ab-cdef-0123-456789abcdef"}
             with urllib.request.urlopen(urllib.request.Request(base + "config", headers=browser), timeout=5) as res:
                 assert res.headers["Access-Control-Allow-Origin"] == browser["Origin"]
+                assert "download_dir" not in json.load(res)
+            chrome = {"Origin": "chrome-extension://enlmlckoogogingogokahnidoohokhog"}
+            with urllib.request.urlopen(urllib.request.Request(base + "config", headers=chrome), timeout=5) as res:
+                assert res.headers["Access-Control-Allow-Origin"] == chrome["Origin"]
                 assert "download_dir" not in json.load(res)
             synthetic = api("downloads", url=url+"ok.txt", filename="session.txt",
                             cookies="session=test-only", start_paused=True)

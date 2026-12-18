@@ -1,6 +1,6 @@
 [package]
 name = "opendm-app"
-version = "0.3.4"
+version = "0.3.5"
 description = "NOD — New Open Download"
 authors = ["NOD"]
 edition = "2021"

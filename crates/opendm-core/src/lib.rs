@@ -91,7 +91,7 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.3.4 (New Open Download)")
+            .user_agent("NOD/0.3.5 (New Open Download)")
             .build()?;
 
         let queue = Arc::new(queue::Queue::new(cfg.max_concurrent_downloads));

@@ -20,6 +20,7 @@ fn controller(headers: &HeaderMap) -> bool {
 }
 
 fn extension_origin(origin: &str) -> bool {
+    origin == "chrome-extension://enlmlckoogogingogokahnidoohokhog" ||
     origin.strip_prefix("moz-extension://")
         .and_then(|id| Uuid::parse_str(id).ok()).is_some()
 }

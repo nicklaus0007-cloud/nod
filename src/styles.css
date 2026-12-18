@@ -611,3 +611,14 @@ table.dl-table tbody tr:hover td {
 .compact-list table.dl-table td { padding:4px 10px; }
 .compact-list .filename-sub { display:none; }
 .modal:has(.priority-line) { max-height:92vh; overflow-y:auto; }
+
+.transfer-monitor { height:100vh; overflow:auto; background:var(--bg); color:var(--text); font-size:13px; font-variant-numeric:tabular-nums; }
+.transfer-monitor :is(header,article) { display:flex; align-items:center; gap:12px; padding:14px 16px; border-bottom:1px solid var(--border); }
+.transfer-monitor header { position:sticky; top:0; background:var(--bg-panel); font-weight:600; }
+.transfer-monitor strong { margin-left:auto; color:var(--accent); }
+.transfer-monitor article div { flex:1; min-width:0; }
+.transfer-monitor b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.transfer-monitor progress { display:block; width:100%; height:6px; margin:9px 0 6px; accent-color:var(--accent); }
+.transfer-monitor small,.transfer-monitor p { color:var(--text-muted); font-size:12px; }
+.transfer-monitor p { padding:18px; text-align:center; }
+.transfer-monitor p[role=alert] { color:var(--danger); }

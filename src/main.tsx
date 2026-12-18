@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { Monitor } from "./components/Monitor";
 import App from "./App";
 import { FileInfoWindow } from "./components/FileInfoWindow";
 import { currentWindowLabel } from "./api";
@@ -10,7 +11,7 @@ const FILEINFO = "fileinfo-";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {label?.startsWith(FILEINFO) ? (
+    {label === "monitor" ? <Monitor /> : label?.startsWith(FILEINFO) ? (
       <FileInfoWindow interceptId={label.slice(FILEINFO.length)} />
     ) : (
       <App />
