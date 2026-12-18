@@ -125,7 +125,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 samples[program].append(elapsed)
             for program,results in samples.items():
                 med = statistics.median(results)
-                print("MEDIAN",scenario,program,round(med,3),"seconds",round(64/med,2),"MiB/s",flush=True)
+                print("MEDIAN",sys.argv[2] if len(sys.argv)>2 else "NOD",scenario,program,round(med,3),"seconds",round(64/med,2),"MiB/s",flush=True)
     finally:
         app.terminate()
         app.wait()
