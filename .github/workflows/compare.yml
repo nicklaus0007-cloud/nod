@@ -18,16 +18,16 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /benchmarks/prism.py
-            /NOD-0.3.1-Windows-x64.zip
             /NOD-0.3.2-Windows-x64.zip
+            /NOD-0.3.3-Windows-x64.zip
       - name: Check tested NOD archive
         shell: pwsh
         run: |
-          $zip = "NOD-0.3.1-Windows-x64.zip"
-          if ((Get-FileHash $zip).Hash -ne 'C73BC396664DB528D99756914947064277A2D778D206C90FB7411610B20E65A3') { throw 'Unexpected NOD archive' }
-          Expand-Archive -LiteralPath $zip -DestinationPath baseline
           $zip = "NOD-0.3.2-Windows-x64.zip"
           if ((Get-FileHash $zip).Hash -ne '80E51ED5DFD9342490BE80661CA2B6E26AF1FA5204E8DE12DF4FBF82C9352FE5') { throw 'Unexpected NOD archive' }
+          Expand-Archive -LiteralPath $zip -DestinationPath baseline
+          $zip = "NOD-0.3.3-Windows-x64.zip"
+          if ((Get-FileHash $zip).Hash -ne 'F05901FC2E6E4637622278A2F616C32E585248EF3F8FF43D6EE05FB99CB4805E') { throw 'Unexpected NOD archive' }
           Expand-Archive -LiteralPath $zip -DestinationPath tested
       - uses: actions/checkout@v5
         with:
@@ -39,9 +39,9 @@ jobs:
       - name: Compile official Prism 1.4.0 benchmark executable
         working-directory: prism
         run: cargo build --locked --release -p prism-engine --example prism-get
-      - name: Control with NOD 0.3.1 and Prism
+      - name: Control with NOD 0.3.2 and Prism
         working-directory: baseline
-        run: python ../benchmarks/prism.py ../prism/target/release/examples/prism-get.exe 0.3.1
-      - name: Compare NOD 0.3.2 using eight connections with SHA-256 verification
-        working-directory: tested
         run: python ../benchmarks/prism.py ../prism/target/release/examples/prism-get.exe 0.3.2
+      - name: Compare NOD 0.3.3 using eight connections with SHA-256 verification
+        working-directory: tested
+        run: python ../benchmarks/prism.py ../prism/target/release/examples/prism-get.exe 0.3.3

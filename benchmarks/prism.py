@@ -20,11 +20,17 @@ import urllib.request
 
 payload = hashlib.shake_256(b"NOD synthetic fixture").digest(64 * 1024 * 1024)
 requests = []
+times = {}
 
 class Server(http.server.ThreadingHTTPServer):
     request_queue_size = 64
 
 class Fixture(http.server.BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionResetError:
+            pass
     protocol_version = "HTTP/1.1"
     def log_message(self, *args):
         pass
@@ -48,6 +54,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type","application/octet-stream")
         self.end_headers()
         if body:
+            mark = times[self.path]
+            mark.setdefault("first",time.perf_counter())
             requests.append(span)
 
             for i in range(0,len(data),131072):
@@ -55,6 +63,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(data[i:i+131072])
                 except ConnectionError:
                     break
+                mark["last"] = time.perf_counter()
                 if rate_delay:
                     time.sleep(rate_delay)
 
@@ -98,19 +107,22 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         else:
             raise TimeoutError("Démarrage du pont local")
         time.sleep(1)
-        for scenario,rate_delay in (("fast",0),("limited",0.025)):
+        for scenario,rate_delay in ([(f"fast{w}",0) for w in (8,4,16)] if sys.argv[1]=="local" else [("fast",0),("limited",0.025)]):
+            workers = int(scenario[4:] or 8) if scenario.startswith("fast") else 8
             samples = {"NOD":[],"Prism":[]}
-            for run,program in enumerate(["NOD","Prism","Prism","NOD","NOD","Prism"]):
+            for run,program in enumerate(["NOD"]*3 if sys.argv[1]=="local" else (["NOD","Prism","Prism","NOD"]*2+["NOD","Prism"])):
                 name = scenario+str(run)+".bin"
                 folder = root/name.replace(".bin","")
                 folder.mkdir()
                 requests.clear()
                 dest = folder/name
+                mark = times["/"+name] = {}
                 started = time.perf_counter()
                 if program == "NOD":
-                    task = api("downloads", url=url+name,filename=name,output_dir=str(folder),segments=8)
+                    task = api("downloads", url=url+name,filename=name,output_dir=str(folder),segments=workers)
                     while time.perf_counter()-started < 90:
                         done = next(t for t in api("downloads") if t["id"]==task["id"])
+                        mark.setdefault(done["stage"],time.perf_counter())
                         if done["stage"] in ("failed","completed"):
                             break
                         time.sleep(0.015)
@@ -121,11 +133,16 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 elapsed = time.perf_counter()-started
                 assert dest.stat().st_size == len(payload)
                 assert hashlib.sha256(dest.read_bytes()).hexdigest() == expected
-                print("Sample",scenario,program,round(elapsed,3),"seconds",len(requests),"GET",flush=True)
+                first,last = mark["first"]-started,mark["last"]-started
+                print("Sample",scenario,program,round(elapsed,4),"seconds",len(requests),"GET",
+                      "ms to first / sending / tail",round(first*1000),round((last-first)*1000),
+                      round((elapsed-last)*1000),flush=True)
+                dest.unlink()
                 samples[program].append(elapsed)
             for program,results in samples.items():
+                if not results: continue
                 med = statistics.median(results)
-                print("MEDIAN",sys.argv[2] if len(sys.argv)>2 else "NOD",scenario,program,round(med,3),"seconds",round(64/med,2),"MiB/s",flush=True)
+                print("MEDIAN",sys.argv[2] if len(sys.argv)>2 else "NOD",scenario,program,round(med,4),"seconds",round(64/med,2),"MiB/s",flush=True)
     finally:
         app.terminate()
         app.wait()
