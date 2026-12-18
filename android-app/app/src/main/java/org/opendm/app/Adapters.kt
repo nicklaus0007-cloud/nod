@@ -170,7 +170,9 @@ class QualityAdapter(
         val o = opts[position]
         val ctx = h.itemView.context
         h.label.text = o.label
-        h.size.text = Probe.fmtSize(o.size).ifBlank { if (o.mode == "audio") "Audio" else "Taille ?" }
+        h.size.text = Probe.fmtSize(o.size).ifBlank {
+            when (o.mode) { "audio", "m4a" -> "Audio"; "gif" -> "Animé"; "file" -> "Image"; else -> "Taille ?" }
+        }
         val sel = position == selected
         h.check.visibility = if (sel) View.VISIBLE else View.GONE
         h.card.strokeColor = ctx.nc(if (sel) R.attr.nodAccent else R.attr.nodDivider)

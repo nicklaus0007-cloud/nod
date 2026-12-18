@@ -156,7 +156,12 @@ class DownloadService : Service() {
             var lastError: Throwable? = null
             val attempts = if (Settings.turbo) listOf(true, false) else listOf(false)
             var ok = false
+            if (item.mode == "file") {
+                plainDownload(id, item, tmp)
+                ok = true
+            }
             for (turbo in attempts) {
+                if (ok) break
                 if (statusOf(id) != DlItem.STATUS_RUNNING) return
                 try {
                     val req = buildRequest(item, tmp, cookieFile, turbo)
@@ -235,6 +240,63 @@ class DownloadService : Service() {
             if (statusOf(id) == DlItem.STATUS_CANCELED || DownloadStore.get(id) == null) tmp.deleteRecursively()
             stopIfIdle()
         }
+    }
+
+    /** Fichier simple (photo, GIF, PDF, ZIP…) : téléchargement HTTP direct, avec progression. */
+    private fun plainDownload(id: String, item: DlItem, dir: File) {
+        var url = item.url
+        var conn: java.net.HttpURLConnection? = null
+        for (hop in 0 until 6) {
+            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 15000; c.readTimeout = 30000
+            if (item.userAgent.isNotBlank()) c.setRequestProperty("User-Agent", item.userAgent)
+            if (item.referer.isNotBlank() && item.referer != url) c.setRequestProperty("Referer", item.referer)
+            try { android.webkit.CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) } } catch (_: Throwable) {}
+            val code = c.responseCode
+            if (code in 300..399) {
+                val loc = c.getHeaderField("Location") ?: break
+                url = java.net.URL(java.net.URL(url), loc).toString(); c.disconnect(); continue
+            }
+            if (code >= 400) throw IllegalStateException("HTTP Error $code")
+            conn = c; break
+        }
+        val c = conn ?: throw IllegalStateException("Trop de redirections")
+        val total = c.contentLengthLong
+        val ctype = c.contentType?.substringBefore(';')?.trim()?.lowercase() ?: ""
+        var ext = if (ctype.isNotBlank() && ctype != "application/octet-stream" && !ctype.startsWith("text/html"))
+            MimeTypeMap.getSingleton().getExtensionFromMimeType(ctype) ?: "" else ""
+        if (ext.isBlank()) ext = Files.ext(url).takeIf { e -> e.length in 1..5 } ?: "bin"
+        if (ext == "jpeg") ext = "jpg"
+        val known = if (item.customName.isNotBlank()) item.customName else Titles.clean(item.title)
+        val base = (if (!Titles.looksLikeId(known)) safeName(known).replace("%%", "%") else "")
+            .ifBlank { android.webkit.URLUtil.guessFileName(url, null, null).substringBeforeLast('.') }.take(100)
+        val out = File(dir, "$base.$ext")
+        DownloadStore.update(id, persist = false) { it.stage = "" }
+        var done = 0L
+        var lastT = System.currentTimeMillis(); var lastB = 0L
+        c.inputStream.use { input ->
+            out.outputStream().use { o ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    if (statusOf(id) != DlItem.STATUS_RUNNING) throw IllegalStateException("Arrêté")
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    o.write(buf, 0, n); done += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastT > 500) {
+                        val bps = (done - lastB) * 1000 / (now - lastT)
+                        lastT = now; lastB = done
+                        DownloadStore.update(id, persist = false) {
+                            if (total > 0) { it.progress = done * 100f / total; it.eta = if (bps > 0) ((total - done) / bps).toInt() else -1 }
+                            it.speed = Probe.fmtSize(bps) + "/s"
+                            it.sizeText = if (total > 0) Probe.fmtSize(total) else Probe.fmtSize(done)
+                        }
+                    }
+                }
+            }
+        }
+        c.disconnect()
     }
 
     private fun stopIfIdle() {
@@ -321,6 +383,20 @@ class DownloadService : Service() {
             }
 
             when {
+                item.mode == "gif" -> {
+                    // GIF animé de bonne qualité : 15 images/s, 480 px de large, palette optimisée
+                    r.addOption("-f", "bv*[height<=720]/b[height<=720]/bv*/b")
+                    r.addOption("--recode-video", "gif")
+                    r.addOption(
+                        "--postprocessor-args",
+                        "VideoConvertor:-an -vf fps=15,scale=480:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer -loop 0"
+                    )
+                }
+                item.mode == "m4a" -> {
+                    r.addOption("-f", "ba[ext=m4a]/ba/b")
+                    r.addOption("-x")
+                    r.addOption("--audio-format", "m4a")
+                }
                 item.mode == "audio" -> {
                     r.addOption("-f", "ba/b")
                     r.addOption("-x")

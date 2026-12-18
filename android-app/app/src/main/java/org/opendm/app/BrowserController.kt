@@ -416,23 +416,13 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
             .show()
     }
 
-    /** Téléchargement simple d'un fichier (GIF, image, PDF, ZIP…) avec le gestionnaire d'Android. */
+    /** Fichier simple (GIF, image, PDF, ZIP…) : téléchargé par NOD, visible dans Progression puis Terminé. */
     private fun downloadFile(url: String, referer: String, ua: String, disposition: String? = null, mime: String? = null, quiet: Boolean = false) {
-        try {
-            val name = URLUtil.guessFileName(url, disposition, mime)
-            val req = android.app.DownloadManager.Request(Uri.parse(url))
-                .setTitle(name)
-                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "NOD/$name")
-                .addRequestHeader("User-Agent", ua)
-            if (!mime.isNullOrBlank()) req.setMimeType(mime)
-            if (referer.isNotBlank()) req.addRequestHeader("Referer", referer)
-            CookieManager.getInstance().getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
-            (act.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager).enqueue(req)
-            if (!quiet) act.toast("$name : enregistré dans Téléchargements/NOD")
-        } catch (e: Exception) {
-            act.toast("Téléchargement impossible : " + (e.message ?: ""))
-        }
+        val name = URLUtil.guessFileName(url, disposition, mime).substringBeforeLast('.')
+        val item = DlItem(url = url, title = name, mode = "file", referer = referer, userAgent = ua, cookies = "", customName = name)
+        DownloadStore.add(item)
+        DownloadService.start(act, item.id)
+        if (!quiet) act.toast("$name : ajouté aux téléchargements")
     }
 
     private fun pageFiles(t: EngineTab): List<String> {
@@ -462,7 +452,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
                 .setPositiveButton("Télécharger") { _, _ ->
                     val pick = files.filterIndexed { i, _ -> checked[i] }
                     pick.forEach { downloadFile(it, t.url ?: "", t.userAgent(), quiet = true) }
-                    if (pick.isNotEmpty()) act.toast(pick.size.toString() + " fichier(s) envoyé(s) dans Téléchargements/NOD")
+                    if (pick.isNotEmpty()) act.toast(pick.size.toString() + " fichier(s) ajouté(s) aux téléchargements")
                 }
                 .show()
         }

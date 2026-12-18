@@ -69,7 +69,7 @@ class FormatSheet(private val act: AppCompatActivity) {
                 return
             }
             var def = r.opts.indexOfFirst { o -> o.label == "720P" }
-            if (def < 0) def = 0
+            if (def < 0 || r.opts.first().label == "GIF") def = 0
             val a = QualityAdapter(r.opts, def) { }
             adapter = a
             grid.adapter = a

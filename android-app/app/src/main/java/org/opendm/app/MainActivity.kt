@@ -138,7 +138,7 @@ class MainActivity : AppCompatActivity() {
      * neuve depuis la page d'origine avant de relancer le téléchargement.
      */
     private fun retry(item: DlItem) {
-        val captured = item.status == DlItem.STATUS_ERROR && item.referer.isNotBlank() && item.url != item.referer
+        val captured = item.status == DlItem.STATUS_ERROR && item.mode != "file" && item.referer.isNotBlank() && item.url != item.referer
         if (!captured) {
             DownloadStore.update(item.id) { it.status = DlItem.STATUS_QUEUED; it.error = ""; it.stage = "" }
             DownloadService.start(this, item.id)

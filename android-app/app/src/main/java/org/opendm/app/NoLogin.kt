@@ -76,7 +76,10 @@ object Links {
  * on lit la version publique de la publication et on en extrait la vidéo.
  */
 object NoLogin {
-    class Found(val urls: List<String>, val title: String, val thumb: String, val referer: String)
+    class Found(
+        val urls: List<String>, val title: String, val thumb: String, val referer: String,
+        val images: List<String> = emptyList(), val gifs: Set<String> = emptySet(),
+    )
 
     fun resolve(ctx: Context, url: String): Found? {
         return try {
@@ -103,12 +106,18 @@ object NoLogin {
                 val body = c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
                 val o = JSONObject(body)
                 val urls = mutableListOf<String>()
+                val images = mutableListOf<String>()
+                val gifs = mutableSetOf<String>()
                 var thumb = ""
                 // format vxtwitter
                 o.optJSONArray("media_extended")?.let { arr ->
                     for (i in 0 until arr.length()) {
                         val m = arr.optJSONObject(i) ?: continue
-                        if (m.optString("type") == "video" || m.optString("type") == "gif") urls.add(m.optString("url"))
+                        when (m.optString("type")) {
+                            "video" -> urls.add(m.optString("url"))
+                            "gif" -> { urls.add(m.optString("url")); gifs.add(m.optString("url")) }
+                            "image" -> images.add(m.optString("url"))
+                        }
                         if (thumb.isBlank()) thumb = m.optString("thumbnail_url")
                     }
                 }
@@ -117,15 +126,21 @@ object NoLogin {
                     for (i in 0 until arr.length()) {
                         val m = arr.optJSONObject(i) ?: continue
                         urls.add(m.optString("url"))
+                        if (m.optString("type") == "gif") gifs.add(m.optString("url"))
                         if (thumb.isBlank()) thumb = m.optString("thumbnail_url")
                     }
+                }
+                o.optJSONObject("tweet")?.optJSONObject("media")?.optJSONArray("photos")?.let { arr ->
+                    for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("url")?.let { images.add(it) }
                 }
                 val text = o.optString("text").ifBlank { o.optJSONObject("tweet")?.optString("text") ?: "" }
                 val user = o.optString("user_name").ifBlank { o.optJSONObject("tweet")?.optJSONObject("author")?.optString("name") ?: "" }
                 val list = urls.filter { u -> u.startsWith("http") }.distinct()
-                if (list.isNotEmpty()) {
+                val pics = images.filter { u -> u.startsWith("http") }.distinct()
+                if (list.isNotEmpty() || pics.isNotEmpty()) {
                     val title = listOf(user, text.take(80)).filter { s -> s.isNotBlank() }.joinToString(" - ")
-                    return Found(list, title, thumb, "https://x.com/")
+                    if (thumb.isBlank()) thumb = pics.firstOrNull() ?: ""
+                    return Found(list, title, thumb, "https://x.com/", pics, gifs)
                 }
             } catch (_: Throwable) {
             }

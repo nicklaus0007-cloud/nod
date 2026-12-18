@@ -58,8 +58,10 @@ object Probe {
             Engine.ensureInit(app)
             val yt = Links.youtube(target)
             val info = YoutubeDL.getInstance().getInfo(baseRequest(app, yt, referer, ua, cookies))
-            val opts = optionsFrom(info, yt)
+            val opts = optionsFrom(info, yt).toMutableList()
             if (opts.isNotEmpty()) {
+                // X : on ajoute aussi les photos de la publication
+                if (Links.isX(target)) NoLogin.resolve(app, target)?.let { f -> addPhotos(opts, f.images) }
                 return Result(Titles.best(info.title, titleHint), info.thumbnail ?: "", info.duration, opts, null)
             }
         } catch (e: Throwable) {
@@ -71,11 +73,15 @@ object Probe {
         var thumb = ""
         var ref = referer
         var fromNoLogin = false
+        var images: List<String> = emptyList()
+        var gifs: Set<String> = emptySet()
         if (streamList.isEmpty()) {
             val f = NoLogin.resolve(app, target)
             fromNoLogin = f != null
             if (f != null) {
                 streamList = f.urls
+                images = f.images
+                gifs = f.gifs
                 if (Titles.looksLikeId(Titles.clean(title))) title = f.title
                 thumb = f.thumb
                 if (ref.isBlank()) ref = f.referer
@@ -94,11 +100,22 @@ object Probe {
             } else {
                 val size = headSize(s, ref, ua)
                 if (!fromNoLogin && size in 1 until 3_000_000L) continue // trop petit : sûrement une pub
-                opts.add(Opt("MP4", size, "best", s))
+                if (s in gifs) {
+                    // GIF de X (en réalité une petite vidéo muette) : GIF animé en premier choix
+                    opts.add(Opt("GIF", 0, "gif", s))
+                    opts.add(Opt("MP4", size, "best", s))
+                } else opts.add(Opt("MP4", size, "best", s))
             }
         }
+        val hasVideo = opts.isNotEmpty()
+        if (hasVideo && gifs.isEmpty()) {
+            val src = opts.first().target
+            opts.add(Opt("GIF", 0, "gif", src))
+            opts.add(Opt("MP3", 0, "audio", src))
+            opts.add(Opt("M4A", 0, "m4a", src))
+        }
+        addPhotos(opts, images)
         if (opts.isNotEmpty()) {
-            opts.add(Opt("MP3", 0, "audio", opts.first().target))
             return Result(Titles.clean(title), thumb, 0, opts.distinctBy { o -> o.label + o.target }, null)
         }
         return Result(titleHint, "", 0, emptyList(), error ?: "Aucune vidéo trouvée sur cette page")
@@ -134,8 +151,23 @@ object Probe {
             val s = if (info.fileSize > 0) info.fileSize else info.fileSizeApproximate
             opts.add(Opt("MEILLEURE", s, "best", target))
         }
+        // pas de piste son (GIF de X, Giphy, Tenor…) : on propose d'abord le GIF animé
+        val silent = formats.isNotEmpty() && formats.none { f -> f.acodec != null && f.acodec != "none" }
+        if (silent) {
+            opts.add(0, Opt("GIF", 0, "gif", target))
+            return opts
+        }
+        opts.add(Opt("GIF", 0, "gif", target))
         opts.add(Opt("MP3", audioSize, "audio", target))
+        opts.add(Opt("M4A", audioSize, "m4a", target))
         return opts
+    }
+
+    private fun addPhotos(opts: MutableList<Opt>, images: List<String>) {
+        images.forEachIndexed { i, u ->
+            val big = if (u.contains("pbs.twimg.com") && !u.contains("name=")) u + (if (u.contains('?')) "&" else "?") + "name=orig" else u
+            opts.add(Opt(if (images.size > 1) "PHOTO ${i + 1}" else "PHOTO", 0, "file", big))
+        }
     }
 
     fun headSize(u: String, referer: String, ua: String): Long = try {
