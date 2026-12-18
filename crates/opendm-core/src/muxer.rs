@@ -31,7 +31,22 @@ pub async fn assemble_parts(part_paths: &[PathBuf], output_path: &Path) -> Resul
     }
 
     writer.flush().await?;
+    writer.get_ref().sync_all().await?;
     Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Stage beside the destination so publication never crosses a volume boundary.
+/// A single stream on the same filesystem needs no second copy.
+pub async fn stage_parts(parts: &[PathBuf], stage: &Path) -> Result<String> {
+    if let Some(parent) = stage.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    if let [only] = parts {
+        if tokio::fs::hard_link(only, stage).await.is_ok() {
+            return crate::postprocess::compute_sha256(stage).await;
+        }
+    }
+    assemble_parts(parts, stage).await
 }
 
 /// Remuxes or merges separate video and audio streams into a final container using FFmpeg.
@@ -68,6 +83,22 @@ pub async fn mux_streams(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn staged_publication_never_replaces_a_competing_file() {
+        let dir = tempdir().unwrap();
+        let part = dir.path().join("one.part");
+        let stage = dir.path().join("one.partial");
+        let dest = dir.path().join("one.bin");
+        tokio::fs::write(&part, b"ready").await.unwrap();
+        stage_parts(&[part.clone()], &stage).await.unwrap();
+        assert!(!dest.exists());
+        tokio::fs::write(&dest, b"mine").await.unwrap();
+        let temp = tempfile::TempPath::try_from_path(stage).unwrap();
+        assert!(temp.persist_noclobber(&dest).is_err());
+        assert_eq!(tokio::fs::read(dest).await.unwrap(), b"mine");
+        assert_eq!(tokio::fs::read(part).await.unwrap(), b"ready");
+    }
 
     #[tokio::test]
     async fn test_assemble_parts() {

@@ -19,6 +19,9 @@ import urllib.request
 
 payload = hashlib.shake_256(b"NOD synthetic fixture").digest(8 * 1024 * 1024)
 hits = {}
+gate = threading.Event()
+sent_after_restart = []
+version = 1
 lock = threading.Lock()
 
 
@@ -45,11 +48,18 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.send_header("Retry-After", "1")
                 self.end_headers()
                 return
+        crash = self.path.startswith("/ranges-crash")
+        if crash and version == 2:
+            data = payload[::-1]
         self.send_response(206 if requested else 200)
+        if crash:
+            self.send_header("ETag", f'"v{version}"')
         if ranges:
             self.send_header("Accept-Ranges", "bytes")
         if requested:
             a, b = map(int, requested.split("=")[1].split("-"))
+            if crash and gate.is_set():
+                sent_after_restart.append((a, b, self.headers.get("If-Range")))
             if "wrong" in self.path:
                 a = a + 1
             self.send_header("Content-Range", f"bytes {a}-{b}/{len(data)}")
@@ -61,6 +71,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if body:
             for pos in range(0, len(data), 65536):
+                if crash and pos == 786432:
+                    gate.wait(60)
                 try:
                     self.wfile.write(data[pos:pos+65536])
                 except ConnectionError:
@@ -116,6 +128,50 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 time.sleep(1)
         else:
             raise TimeoutError("Démarrage du pont local")
+        if "--crash" in sys.argv:
+            for change in (False, True):
+                gate.clear()
+                sent_after_restart.clear()
+                name = f"ranges-crash-{change}.bin"
+                task = api("downloads", url=url+name, filename=name, segments=2)
+                key = task["id"]
+                dest = pathlib.Path(task["output_path"])
+                parts = store / "parts"
+                for _ in range(250):
+                    if sum(f.stat().st_size for f in parts.glob(key + ".*.part*")) >= 1048576:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise TimeoutError("No durable segments")
+                app.kill()
+                app.wait(timeout=15)
+                saved = sum(f.stat().st_size for f in parts.glob(key + ".*.part*"))
+                assert not dest.exists() and 1048576 <= saved <= 1572864, saved
+                if change:
+                    version = 2
+                gate.set()
+                app = subprocess.Popen([exe], cwd=root, env=dict(os.environ, NOD_CONTROL_TOKEN=TOKEN))
+                for _ in range(60):
+                    try:
+                        restored = next(t for t in api("downloads") if t["id"] == key)
+                        break
+                    except OSError:
+                        time.sleep(0.5)
+                else:
+                    raise TimeoutError("Restart")
+                assert restored["stage"] == "paused" and restored["downloaded_bytes"] == saved, restored
+                assert not sent_after_restart
+                api(f"downloads/{key}/resume", restart=True)
+                done = wait_end(key)
+                expected = payload[::-1] if change else payload
+                assert done["stage"] == "completed" and dest.read_bytes() == expected
+                assert done["sha256"] == hashlib.sha256(expected).hexdigest()
+                transferred = sum(b-a+1 for a,b,_ in sent_after_restart)
+                assert transferred == len(payload) - (0 if change else saved), sent_after_restart
+                assert all(tag == f'"v{version}"' for _,_,tag in sent_after_restart)
+                assert not list(root.glob(".nod-*.partial"))
+                print("Crash recovery", saved, "saved,", transferred, "requested, changed:", change, flush=True)
+            sys.exit(0)
         if "--ranges" in sys.argv:
             for path, headers in [
                 ("downloads", {}),

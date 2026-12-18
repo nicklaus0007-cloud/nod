@@ -61,17 +61,35 @@ impl OpenDmEngine {
             }
             None => HistoryStore::open_default()?,
         };
-        let loaded_tasks = history.load_all().unwrap_or_default();
+        let loaded_tasks = history.load_all()?;
 
         let mut tasks_map = HashMap::new();
-        for t in loaded_tasks {
+        for mut t in loaded_tasks {
+            if t.stage == DownloadStage::Paused && t.content_type == ContentType::StandardFile {
+                let prefix = PathBuf::from(&cfg.temp_dir).join(t.id.to_string());
+                let output = PathBuf::from(&t.output_path);
+                // The process may have exited after publication but before the last SQLite update.
+                let published = match t.sha256.as_ref() {
+                    Some(expected) => postprocess::compute_sha256(&output).await
+                        .is_ok_and(|actual| actual == *expected),
+                    None => false,
+                };
+                if published {
+                    t.stage = DownloadStage::Completed;
+                    t.eta_seconds = Some(0);
+                } else {
+                    t.sha256 = None;
+                    downloader::restore_progress(&mut t, &prefix).await;
+                }
+                history.upsert(&t)?;
+            }
             tasks_map.insert(t.id, t);
         }
 
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.2.0 (New Open Download)")
+            .user_agent("NOD/0.2.1 (New Open Download)")
             .build()?;
 
         let semaphore = Arc::new(Semaphore::new(cfg.max_concurrent_downloads.clamp(1, 16)));
@@ -306,12 +324,15 @@ impl OpenDmEngine {
         id: Uuid,
         probe: ProbeResult,
         output_path: PathBuf,
-        cancel_rx: watch::Receiver<bool>,
+        mut cancel_rx: watch::Receiver<bool>,
     ) {
         let sem = self.queue_semaphore.read().await.clone();
-        let permit = match sem.acquire_owned().await {
-            Ok(p) => p,
-            Err(_) => return,
+        let permit = tokio::select! {
+            _ = cancel_rx.changed() => return,
+            result = sem.acquire_owned() => match result {
+                Ok(p) => p,
+                Err(_) => return,
+            },
         };
 
         let canceled = *cancel_rx.borrow();
@@ -320,7 +341,8 @@ impl OpenDmEngine {
             return;
         }
 
-        self.run_pipeline(id, probe, output_path, cancel_rx).await;
+        self.run_pipeline(id, probe, output_path, cancel_rx.clone()).await;
+        drop(cancel_rx);
         drop(permit);
     }
 
@@ -374,37 +396,14 @@ impl OpenDmEngine {
                     Ok(part_paths) => {
                         if self.is_paused_or_canceled(id).await { return; }
                         self.set_stage(id, DownloadStage::AssemblingAndMuxing).await;
-                        let sha = match muxer::assemble_parts(&part_paths, &output_path).await {
-                            Ok(digest) => digest,
-                            Err(e) => {
+                        if let Err(e) = self.publish_file(id, &part_paths, &output_path, probe.total_bytes).await {
+                            if !self.is_paused_or_canceled(id).await {
                                 self.fail_task(id, e.to_string()).await;
-                                return;
                             }
-                        };
-
-                        self.set_stage(id, DownloadStage::PostProcessing).await;
-                        match postprocess::finalize_download(&part_paths, &output_path).await {
-                            Ok(final_size) => {
-                                let _ = tokio::fs::remove_file(temp_prefix.with_extension("validator")).await;
-                                // Petit fichier texte à la place du média : le serveur a renvoyé
-                                // un message d'erreur (lien expiré, « error_wrong_ip »…).
-                                if let Some(text) =
-                                    error_body_instead_of_file(&output_path, final_size).await
-                                {
-                                    let _ = tokio::fs::remove_file(&output_path).await;
-                                    self.fail_task(
-                                        id,
-                                        format!(
-                                            "Lien expiré ou refusé par le serveur (réponse « {text} »)."
-                                        ),
-                                    )
-                                    .await;
-                                    return;
-                                }
-                                self.complete_task(id, final_size, Some(sha)).await;
-                            }
-                            Err(e) => self.fail_task(id, e.to_string()).await,
+                            return;
                         }
+                        let _ = postprocess::finalize_download(&part_paths, &output_path).await;
+                        let _ = tokio::fs::remove_file(temp_prefix.with_extension("validator")).await;
                     }
                     Err(e) => {
                         if self.is_paused_or_canceled(id).await {
@@ -464,12 +463,52 @@ impl OpenDmEngine {
         }
     }
 
+    async fn publish_file(
+        &self, id: Uuid, parts: &[PathBuf], output: &std::path::Path, expected: Option<u64>,
+    ) -> Result<()> {
+        let stage = output.with_file_name(format!(".nod-{id}.partial"));
+        if stage == output || output.exists() {
+            return Err(anyhow!("Un fichier existe déjà à destination. Il a été conservé."));
+        }
+        // Only this task writes its private staging path. A crashed assembly can be rebuilt.
+        downloader::remove_if_present(&stage).await?;
+        let temp = tempfile::TempPath::try_from_path(stage.clone())?;
+        let sha = muxer::stage_parts(parts, &stage).await?;
+        let size = tokio::fs::metadata(&stage).await?.len();
+        if size == 0 || expected.is_some_and(|n| n != size) {
+            return Err(anyhow!("Taille finale incorrecte ({size} octets)"));
+        }
+        if let Some(text) = error_body_instead_of_file(&stage, output, size).await {
+            return Err(anyhow!("Lien expiré ou refusé par le serveur (réponse « {text} »)."));
+        }
+        {
+            let mut tasks = self.tasks.write().await;
+            let t = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche supprimée"))?;
+            if t.stage != DownloadStage::AssemblingAndMuxing {
+                return Err(anyhow!("Assemblage interrompu"));
+            }
+            t.stage = DownloadStage::PostProcessing;
+            t.sha256 = Some(sha.clone());
+            t.downloaded_bytes = size;
+            t.total_bytes = Some(size);
+            t.speed_bps = 0;
+            self.history.upsert(t)?;
+            temp.persist_noclobber(output).map_err(|e| e.error)?;
+        }
+        self.complete_task(id, size, Some(sha)).await;
+        Ok(())
+    }
+
     pub async fn pause_task(&self, id: Uuid) -> Result<()> {
+        let mut tasks = self.tasks.write().await;
+        let task = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
+        if matches!(task.stage, DownloadStage::Completed | DownloadStage::PostProcessing
+            | DownloadStage::AssemblingAndMuxing) {
+            return Err(anyhow!("Finalisation en cours ou terminée"));
+        }
         if let Some(tx) = self.cancel_tokens.read().await.get(&id) {
             let _ = tx.send(true);
         }
-        let mut tasks = self.tasks.write().await;
-        let task = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
         task.stage = DownloadStage::Paused;
         task.speed_bps = 0;
         task.eta_seconds = None;
@@ -484,6 +523,14 @@ impl OpenDmEngine {
             .await
             .ok_or_else(|| anyhow!("Tâche introuvable"))?;
 
+        if !matches!(existing.stage, DownloadStage::Paused | DownloadStage::Failed | DownloadStage::Scheduled) {
+            return Err(anyhow!("Tâche déjà active ou terminée"));
+        }
+        let previous = self.cancel_tokens.read().await.get(&id).cloned();
+        if let Some(tx) = previous {
+            let canceled = *tx.borrow();
+            if canceled { tx.closed().await; }
+        }
         let probe = {
             let cfg = self.config.read().await.clone();
             detector::probe_url_with(
@@ -497,11 +544,17 @@ impl OpenDmEngine {
         };
         let output_path = PathBuf::from(&existing.output_path);
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        self.cancel_tokens.write().await.insert(id, cancel_tx);
-
         {
             let mut tasks = self.tasks.write().await;
-            if let Some(t) = tasks.get_mut(&id) {
+            let t = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
+            if t.stage != existing.stage || t.updated_at != existing.updated_at {
+                return Err(anyhow!("La tâche a changé pendant la reprise"));
+            }
+            self.cancel_tokens.write().await.insert(id, cancel_tx);
+            {
+                t.total_bytes = probe.total_bytes;
+                t.supports_ranges = probe.supports_ranges;
+                t.sha256 = None;
                 t.error = None;
                 t.scheduled_at = None;
                 t.stage = DownloadStage::Queued;
@@ -583,6 +636,7 @@ impl OpenDmEngine {
 
     async fn set_stage(&self, id: Uuid, stage: DownloadStage) {
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
+            if matches!(t.stage, DownloadStage::Paused | DownloadStage::Canceled) { return; }
             t.stage = stage;
             t.updated_at = Utc::now();
             let _ = self.history.upsert(t);
@@ -642,6 +696,7 @@ impl OpenDmEngine {
 
     async fn fail_task(&self, id: Uuid, msg: String) {
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
+            t.sha256 = None;
             t.needs_refresh = is_link_error(&msg);
             t.stage = DownloadStage::Failed;
             t.speed_bps = 0;
@@ -667,11 +722,11 @@ pub fn is_link_error(msg: &str) -> bool {
 
 /// Si le fichier téléchargé est en réalité un court message texte du serveur
 /// (« error_wrong_ip », page HTML d'erreur…), renvoie ce message.
-async fn error_body_instead_of_file(path: &std::path::Path, size: u64) -> Option<String> {
+async fn error_body_instead_of_file(source: &std::path::Path, path: &std::path::Path, size: u64) -> Option<String> {
     if size == 0 || size > 4096 {
         return None;
     }
-    let bytes = tokio::fs::read(path).await.ok()?;
+    let bytes = tokio::fs::read(source).await.ok()?;
     let text = String::from_utf8(bytes).ok()?;
     let printable = text
         .chars()
@@ -719,7 +774,7 @@ mod link_error_tests {
         for ext in ["txt", "json", "mp4"] {
             let path = dir.path().join(format!("test.{ext}"));
             tokio::fs::write(&path, b"error_wrong_ip").await.unwrap();
-            assert_eq!(super::error_body_instead_of_file(&path, 14).await.is_some(), ext == "mp4");
+            assert_eq!(super::error_body_instead_of_file(&path, &path, 14).await.is_some(), ext == "mp4");
         }
     }
 

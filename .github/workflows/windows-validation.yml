@@ -41,6 +41,8 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item src-tauri/target/release/NOD.exe ./NOD.exe
+          python tests/portable.py --crash
+          if ($LASTEXITCODE) { exit 1 }
           python tests/portable.py --ranges
           if ($LASTEXITCODE) { exit 1 }
           python tests/portable.py
@@ -62,7 +64,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $release = 'src-tauri/target/release'
-          $pkg = 'NOD-0.2.0-Windows-x64'
+          $pkg = 'NOD-0.2.1-Windows-x64'
           New-Item -ItemType Directory -Path $pkg | Out-Null
           Copy-Item "$release/NOD.exe" "$pkg/NOD.exe"
           Copy-Item "$release/bundle/nsis/*.exe" $pkg

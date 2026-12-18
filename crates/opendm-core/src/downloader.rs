@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio::fs::{File, OpenOptions};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::{watch, Mutex, Semaphore};
 use tokio::time::{Duration, Instant};
 
@@ -81,6 +81,36 @@ fn status_label(code: u8) -> String {
         STATUS_RECEIVING => "Réception des données...".to_string(),
         STATUS_DONE => "Terminé".to_string(),
         _ => "En attente".to_string(),
+    }
+}
+
+pub(crate) async fn remove_if_present(path: &Path) -> Result<()> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Only count data with a stored representation identity. The next probe
+/// must still confirm that identity before any bytes are actually reused.
+pub(crate) async fn restore_progress(task: &mut crate::models::DownloadTask, prefix: &Path) {
+    task.downloaded_bytes = 0;
+    task.segment_progress.clear();
+    let Some(total) = task.total_bytes else { return };
+    let (workers, blocks) = layout(total, task.segments);
+    if !task.supports_ranges || workers < 2 { return; }
+    let Ok(identity) = tokio::fs::read_to_string(prefix.with_extension("validator")).await else { return };
+    if identity.len() != 64 || !identity.bytes().all(|b| b.is_ascii_hexdigit()) { return; }
+    for spec in plan_segments(total, blocks, prefix) {
+        let len = spec.end - spec.start + 1;
+        let downloaded = tokio::fs::metadata(&spec.part_path).await
+            .map(|m| m.len()).ok().filter(|n| *n <= len).unwrap_or(0);
+        task.downloaded_bytes += downloaded;
+        task.segment_progress.push(SegmentProgress {
+            index: spec.index + 1, start: spec.start, end: spec.end, downloaded,
+            status: if downloaded == len { status_label(STATUS_DONE) } else { "En pause".into() },
+        });
     }
 }
 
@@ -210,7 +240,11 @@ where
     for (idx, spec) in specs.iter().enumerate() {
         if let Ok(meta) = tokio::fs::metadata(&spec.part_path).await {
             let expected_max = spec.end - spec.start + 1;
-            let existing = meta.len().min(expected_max);
+            if meta.len() > expected_max {
+                remove_if_present(&spec.part_path).await?;
+                continue;
+            }
+            let existing = meta.len();
             downloaded_counter.fetch_add(existing, Ordering::Relaxed);
             seg_counters[idx].store(existing, Ordering::Relaxed);
             if existing >= expected_max {
@@ -423,11 +457,12 @@ async fn download_segment(
     }
     let mut remaining = segment_len - existing;
     seg_status.store(STATUS_RECEIVING, Ordering::Relaxed);
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&spec.part_path)
         .await?;
+    let mut file = BufWriter::with_capacity(256 * 1024, file);
 
     let mut stream = resp.bytes_stream();
     loop {
@@ -492,7 +527,10 @@ where
         return Err(anyhow!("Réponse partielle inattendue pour le fichier entier"));
     }
     let total = total_bytes.or_else(|| resp.content_length());
-    let mut file = File::create(part_path).await?;
+    // A previous process may have published a hard link to this inode.
+    remove_if_present(part_path).await?;
+    let file = File::options().create_new(true).write(true).open(part_path).await?;
+    let mut file = BufWriter::with_capacity(256 * 1024, file);
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
     let mut last_bytes: u64 = 0;
@@ -528,6 +566,7 @@ where
     }
 
     file.flush().await?;
+    file.get_ref().sync_all().await?;
     if total.is_some_and(|expected| expected != downloaded) {
         return Err(anyhow!("Taille reçue incorrecte : {downloaded} octets"));
     }

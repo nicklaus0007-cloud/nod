@@ -1,6 +1,6 @@
 [package]
 name = "opendm-core"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Core download, streaming, muxing, and web-interception engine for OpenDM"
 
@@ -27,5 +27,4 @@ tracing-subscriber = "0.3"
 url = "2.5"
 uuid = { version = "1.10", features = ["v4", "serde"] }
 
-[dev-dependencies]
-tempfile = "3.13"
+tempfile = "3.27"
