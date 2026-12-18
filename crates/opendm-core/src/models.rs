@@ -100,6 +100,8 @@ pub struct DownloadTask {
     pub sha256: Option<String>,
     pub referrer: Option<String>,
     pub user_agent: Option<String>,
+    // Session data must never be serialized into task history or public responses.
+    #[serde(skip)]
     pub cookies: Option<String>,
     pub download_subtitles: bool,
     pub error: Option<String>,

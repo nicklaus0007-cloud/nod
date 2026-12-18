@@ -1,7 +1,7 @@
 name: NOD Windows validation
 on:
   push:
-    branches: [reliability/windows-011]
+    branches: [development/nod-020]
 permissions:
   contents: write
 jobs:
@@ -44,12 +44,12 @@ jobs:
           }
           python tests/video.py NOD.exe
       - name: Save tested package on the private validation branch
-        if: github.ref == 'refs/heads/reliability/windows-011' && github.event.repository.private
+        if: github.ref == 'refs/heads/development/nod-020' && github.event.repository.private
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $release = 'src-tauri/target/release'
-          $pkg = 'NOD-0.1.2-Windows-x64'
+          $pkg = 'NOD-0.2.0-Windows-x64'
           New-Item -ItemType Directory -Path $pkg | Out-Null
           Copy-Item "$release/NOD.exe" "$pkg/NOD.exe"
           Copy-Item "$release/bundle/nsis/*.exe" $pkg
@@ -67,4 +67,4 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           git -c user.name="NOD build" -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "Validated Windows package for $env:GITHUB_SHA [skip ci]" -- "$pkg.zip"
           if ($LASTEXITCODE) { exit 1 }
-          git push origin HEAD:refs/heads/reliability/windows-011
+          git push origin HEAD:refs/heads/development/nod-020

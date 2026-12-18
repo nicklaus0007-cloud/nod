@@ -355,12 +355,12 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                 />
               </div>
               <div className="field" style={{ flex: 1 }}>
-                <label>Connexions (segments)</label>
+                <label>Connexions HTTP maximum</label>
                 <input
                   className="input"
                   type="number"
                   min={1}
-                  max={16}
+                  max={32}
                   value={segments}
                   onChange={(e) => setSegments(Number(e.target.value) || 8)}
                 />
@@ -548,8 +548,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
             {showDetails && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ fontSize: 11, color: "#94a3b8", textAlign: "center" }}>
-                  Positions de départ et progression par connexion ({task.segments}{" "}
-                  segments)
+                  {task.segment_progress.length} blocs · {task.segments} connexions maximum
                 </div>
 
                 {/* Multi-segment visual bar */}

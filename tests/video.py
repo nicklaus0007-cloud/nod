@@ -1,5 +1,10 @@
 """Teste uniquement la copie temporaire de l'exécutable Windows livré."""
 import hashlib
+import os
+import secrets
+import urllib.error
+
+TOKEN = secrets.token_hex(32)
 import http.server
 import json
 import pathlib
@@ -14,7 +19,7 @@ import urllib.request
 
 def api(path, **body):
     req = urllib.request.Request(base + path, json.dumps(body).encode() if body else None,
-                                 {"Content-Type": "application/json"})
+                                 {"Content-Type": "application/json", "Authorization": "Bearer " + TOKEN})
     with urllib.request.urlopen(req, timeout=90) as res:
         return json.load(res)
 
@@ -44,7 +49,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                max_concurrent_downloads=2, bridge_port=port, overlay_position="top-right",
                overlay_remember_position=True, intercept_extensions=[])
     (store / "config.json").write_text(json.dumps(cfg))
-    app = subprocess.Popen([exe], cwd=root)
+    app = subprocess.Popen([exe], cwd=root, env=dict(os.environ, NOD_CONTROL_TOKEN=TOKEN))
     try:
         for _ in range(45):
             try:

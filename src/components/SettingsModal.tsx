@@ -67,12 +67,12 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
 
             <div className="row">
               <div className="field" style={{ flex: 1 }}>
-                <label>Segments par défaut</label>
+                <label>Connexions HTTP max par fichier</label>
                 <input
                   className="input"
                   type="number"
                   min={1}
-                  max={16}
+                  max={32}
                   value={cfg.default_segments}
                   onChange={(e) =>
                     setCfg({
@@ -83,7 +83,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
                 />
               </div>
               <div className="field" style={{ flex: 1 }}>
-                <label>Port pont navigateur (extension)</label>
+                <label>Port Firefox (après redémarrage)</label>
                 <input
                   className="input"
                   type="number"
@@ -95,6 +95,11 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
                     })
                   }
                 />
+                {cfg.bridge_port !== 45678 && (
+                  <button type="button" className="btn" onClick={() => setCfg({...cfg, bridge_port: 45678})}>
+                    Rétablir le port attendu par Firefox (45678)
+                  </button>
+                )}
               </div>
             </div>
 
@@ -116,7 +121,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
                 />
               </div>
               <div className="field" style={{ flex: 1 }}>
-                <label>Limite bande passante (Ko/s, vide = illimité)</label>
+                <label>Débit HTTP total (Ko/s, vide = illimité, hors vidéo yt-dlp)</label>
                 <input
                   className="input"
                   type="number"

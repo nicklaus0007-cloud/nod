@@ -81,6 +81,9 @@ export const PrivateVaultModal: React.FC<Props> = ({
           )}
         </div>
 
+        <p style={{ color: "var(--text-muted)", fontSize: 13 }}>
+          Le code protège cette vue uniquement. Les fichiers restent accessibles sur le disque sans chiffrement.
+        </p>
         {!unlocked ? (
           <div
             style={{

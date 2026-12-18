@@ -8,8 +8,52 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio::fs::{File, OpenOptions};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::watch;
+use tokio::sync::{watch, Mutex, Semaphore};
 use tokio::time::{Duration, Instant};
+
+/// One fair pacing clock shared by the direct HTTP downloads of an engine.
+pub struct HttpBudget {
+    kbps: AtomicU64,
+    next: Mutex<Instant>,
+}
+
+impl HttpBudget {
+    pub fn new(limit: Option<u64>) -> Self {
+        Self { kbps: AtomicU64::new(limit.unwrap_or(0)), next: Mutex::new(Instant::now()) }
+    }
+
+    pub fn set(&self, limit: Option<u64>) {
+        self.kbps.store(limit.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    async fn pace(&self, mut bytes: u64, cancel: &mut watch::Receiver<bool>) -> Result<()> {
+        while bytes > 0 && self.kbps.load(Ordering::Relaxed) != 0 {
+            tokio::select! {
+                _ = cancel.changed() => return Err(anyhow!("Téléchargement interrompu")),
+                amount = async {
+                    let mut next = self.next.lock().await;
+                    let rate = self.kbps.load(Ordering::Relaxed).saturating_mul(1024);
+                    if rate == 0 { return bytes; }
+                    let n = bytes.min((rate / 10).max(1));
+                    *next = (*next).max(Instant::now()) + Duration::from_secs_f64(n as f64 / rate as f64);
+                    // Coalesce short waits to avoid one timer tick per network chunk.
+                    if next.saturating_duration_since(Instant::now()) >= Duration::from_millis(10) {
+                        tokio::time::sleep_until(*next).await;
+                    }
+                    n
+                } => bytes -= amount,
+            }
+        }
+        Ok(())
+    }
+}
+
+// More ranges than workers: fast connections take the next range as soon as they finish.
+fn layout(total: u64, requested: u8) -> (u8, u8) {
+    let workers = requested.clamp(1, 32).min((total / (256 * 1024)).clamp(1, 32) as u8);
+    let blocks = ((total / (1024 * 1024)).min(128) as u8).clamp(workers, workers * 4);
+    (workers, blocks)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct RequestHeaders {
@@ -79,7 +123,7 @@ pub async fn download_standard_file<F>(
     total_bytes: Option<u64>,
     supports_ranges: bool,
     segments: u8,
-    bandwidth_limit_kbps: Option<u64>,
+    budget: Arc<HttpBudget>,
     headers: RequestHeaders,
     cancel_rx: watch::Receiver<bool>,
     mut on_progress: F,
@@ -87,13 +131,15 @@ pub async fn download_standard_file<F>(
 where
     F: FnMut(u64, Option<u64>, u64, Vec<SegmentProgress>) + Send + 'static,
 {
+    let (workers, blocks) = layout(total_bytes.unwrap_or(0), segments);
     let use_multi =
-        supports_ranges && total_bytes.map(|b| b > 1024 * 64).unwrap_or(false) && segments > 1;
+        supports_ranges && total_bytes.map(|b| b > 1024 * 64).unwrap_or(false) && workers > 1;
 
     let part_path = PathBuf::from(format!("{}.part0", temp_prefix.to_string_lossy()));
     let single = |mut on_progress: F| {
         let part_path = part_path.clone();
         let headers = headers.clone();
+        let budget = budget.clone();
         let cancel_rx = cancel_rx.clone();
         async move {
             download_single_stream(
@@ -101,7 +147,7 @@ where
                 url,
                 &part_path,
                 total_bytes,
-                bandwidth_limit_kbps,
+                budget,
                 headers,
                 cancel_rx,
                 move |dl, tot, spd| {
@@ -129,11 +175,11 @@ where
 
     let total = total_bytes.unwrap();
     // Do not splice partial bytes from a previous representation into a new one.
-    let specs = plan_segments(total, segments, temp_prefix);
+    let specs = plan_segments(total, blocks, temp_prefix);
     let stamp = temp_prefix.with_extension("validator");
     let identity = headers.validator.as_ref().map(|value| {
         use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(format!("{url}\n{value}\n{total}\n{segments}")))
+        format!("{:x}", Sha256::digest(format!("{url}\n{value}\n{total}\n{blocks}")))
     });
     let previous = tokio::fs::read_to_string(&stamp).await.ok();
     if identity.is_none() || previous != identity {
@@ -145,10 +191,9 @@ where
         }
         tokio::fs::write(&stamp, identity.as_deref().unwrap_or("")).await?;
     }
-    let active_segments = specs.len().max(1) as u64;
-    let per_seg_limit_bps = bandwidth_limit_kbps
-        .filter(|&k| k > 0)
-        .map(|k| ((k * 1024) / active_segments).max(1024));
+    let slots = Arc::new(Semaphore::new(workers as usize));
+    let target = Arc::new(AtomicU8::new(workers));
+    let fallback = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let part_paths: Vec<PathBuf> = specs.iter().map(|s| s.part_path.clone()).collect();
     let downloaded_counter = Arc::new(AtomicU64::new(0));
 
@@ -184,20 +229,57 @@ where
         let hdrs = headers.clone();
         let mut rx = cancel_rx.clone();
 
+        let slots = slots.clone();
+        let target = target.clone();
+        let fallback = fallback.clone();
+        let budget = budget.clone();
         handles.push(tokio::spawn(async move {
-            download_segment(
-                &client,
-                &url,
-                &spec,
-                total,
-                counter,
-                seg_counter,
-                seg_status,
-                per_seg_limit_bps,
-                hdrs,
-                &mut rx,
-            )
-            .await
+            for attempt in 0..=3u32 {
+                if *rx.borrow() { return Err(anyhow!("Téléchargement interrompu")); }
+                let permit = tokio::select! {
+                    _ = rx.changed() => return Err(anyhow!("Téléchargement interrompu")),
+                    p = slots.clone().acquire_owned() => p?,
+                };
+                if fallback.load(Ordering::Relaxed) {
+                    return Ok(SegmentResult::RangeIgnored);
+                }
+                let result = download_segment(
+                    &client, &url, &spec, total, counter.clone(), seg_counter.clone(),
+                    seg_status.clone(), &budget, hdrs.clone(), &mut rx,
+                ).await;
+                let mut delay = Duration::from_millis(350 << attempt);
+                match result {
+                    Ok(SegmentResult::RangeIgnored) => {
+                        fallback.store(true, Ordering::Relaxed);
+                        return Ok(SegmentResult::RangeIgnored);
+                    }
+                    Ok(SegmentResult::Busy(status, wait)) => {
+                        if attempt == 3 || wait > 30 { return Err(http_status_error(status)); }
+                        delay = delay.max(Duration::from_secs(wait));
+                        // Retire one slot on pressure. Never retire the last worker.
+                        if target.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+                            |n| if n > 1 { Some(n - 1) } else { None }).is_ok() {
+                            permit.forget();
+                        } else { drop(permit); }
+                    }
+                    Err(e) if attempt < 3 && e.downcast_ref::<reqwest::Error>().is_some_and(
+                        |e| e.is_timeout() || e.is_connect() || e.is_body() || e.is_decode()
+                    ) => {
+                        drop(permit);
+                        if hdrs.validator.is_none() && seg_counter.load(Ordering::Relaxed) != 0 {
+                            tokio::fs::remove_file(&spec.part_path).await?;
+                            counter.fetch_sub(seg_counter.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+                        }
+                    }
+                    other => return other,
+                }
+                seg_status.store(STATUS_CONNECTING, Ordering::Relaxed);
+                tokio::select! {
+                    _ = rx.changed() => return Err(anyhow!("Téléchargement interrompu")),
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            }
+            unreachable!()
         }));
     }
 
@@ -278,6 +360,7 @@ fn apply_headers(
 enum SegmentResult {
     Done,
     RangeIgnored,
+    Busy(reqwest::StatusCode, u64),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -289,7 +372,7 @@ async fn download_segment(
     counter: Arc<AtomicU64>,
     seg_counter: Arc<AtomicU64>,
     seg_status: Arc<AtomicU8>,
-    limit_bps: Option<u64>,
+    budget: &HttpBudget,
     headers: RequestHeaders,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<SegmentResult> {
@@ -315,10 +398,16 @@ async fn download_segment(
     if let Some(value) = &headers.validator {
         request = request.header(reqwest::header::IF_RANGE, value);
     }
-    let resp = apply_headers(request, &headers)
-        .send()
-        .await?;
+    let resp = tokio::select! {
+        _ = cancel_rx.changed() => return Err(anyhow!("Téléchargement interrompu")),
+        result = apply_headers(request, &headers).send() => result.map_err(reqwest::Error::without_url)?,
+    };
 
+    if matches!(resp.status().as_u16(), 408 | 429 | 500 | 502 | 503 | 504) {
+        let wait = resp.headers().get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
+        return Ok(SegmentResult::Busy(resp.status(), wait));
+    }
     if !resp.status().is_success() {
         return Err(http_status_error(resp.status()));
     }
@@ -358,12 +447,9 @@ async fn download_segment(
                         file.write_all(&bytes).await?;
                         counter.fetch_add(len, Ordering::Relaxed);
                         seg_counter.fetch_add(len, Ordering::Relaxed);
-                        if let Some(bps) = limit_bps {
-                            let delay = Duration::from_secs_f64((len as f64) / (bps as f64));
-                            tokio::time::sleep(delay).await;
-                        }
+                        budget.pace(len, cancel_rx).await?;
                     }
-                    Some(Err(e)) => return Err(anyhow!("Erreur réseau segment {}: {e}", spec.index)),
+                    Some(Err(e)) => { file.flush().await?; return Err(e.without_url().into()); },
                     None => break,
                 }
             }
@@ -384,7 +470,7 @@ async fn download_single_stream<F>(
     url: &str,
     part_path: &Path,
     total_bytes: Option<u64>,
-    bandwidth_limit_kbps: Option<u64>,
+    budget: Arc<HttpBudget>,
     headers: RequestHeaders,
     mut cancel_rx: watch::Receiver<bool>,
     mut on_progress: F,
@@ -392,9 +478,12 @@ async fn download_single_stream<F>(
 where
     F: FnMut(u64, Option<u64>, u64) + Send,
 {
-    let limit_bps = bandwidth_limit_kbps.filter(|&k| k > 0).map(|k| k * 1024);
 
-    let resp = apply_headers(client.get(url), &headers).send().await?;
+
+    let resp = tokio::select! {
+        _ = cancel_rx.changed() => return Err(anyhow!("Téléchargement interrompu")),
+        result = apply_headers(client.get(url), &headers).send() => result.map_err(reqwest::Error::without_url)?,
+    };
     if !resp.status().is_success() {
         return Err(http_status_error(resp.status()));
     }
@@ -422,10 +511,7 @@ where
                     Some(Ok(bytes)) => {
                         file.write_all(&bytes).await?;
                         downloaded += bytes.len() as u64;
-                        if let Some(bps) = limit_bps {
-                            let delay = Duration::from_secs_f64((bytes.len() as f64) / (bps as f64));
-                            tokio::time::sleep(delay).await;
-                        }
+                        budget.pace(bytes.len() as u64, &mut cancel_rx).await?;
                         let elapsed = last_tick.elapsed().as_secs_f64();
                         if elapsed >= 0.25 {
                             let speed = (((downloaded - last_bytes) as f64) / elapsed) as u64;
@@ -458,18 +544,40 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/file", listener.local_addr().unwrap());
         let app = axum::Router::new().route("/file", axum::routing::get(|| async {
-            vec![42u8; 131072]
+            vec![42u8; 2097152]
         }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
         let (_tx, rx) = watch::channel(false);
         let paths = download_standard_file(
-            &Client::new(), &url, &dir.path().join("test"), Some(131072),
-            true, 8, None, RequestHeaders::default(), rx, |_, _, _, _| {},
+            &Client::new(), &url, &dir.path().join("test"), Some(2097152),
+            true, 8, Arc::new(HttpBudget::new(None)), RequestHeaders::default(), rx, |_, _, _, _| {},
         ).await.unwrap();
         server.abort();
         assert_eq!(paths.len(), 1);
-        assert_eq!(tokio::fs::read(&paths[0]).await.unwrap(), vec![42u8; 131072]);
+        assert_eq!(tokio::fs::read(&paths[0]).await.unwrap(), vec![42u8; 2097152]);
+    }
+
+    #[test]
+    fn adaptive_layout_bounds_workers_and_ranges() {
+        assert_eq!(layout(65536, 32), (1, 1));
+        assert_eq!(layout(8 << 20, 8), (8, 8));
+        assert_eq!(layout(64 << 20, 8), (8, 32));
+        assert_eq!(layout(1 << 30, 255), (32, 128));
+    }
+
+    #[tokio::test]
+    async fn concurrent_tasks_share_one_budget() {
+        let budget = HttpBudget::new(Some(64));
+        let (_tx, mut a) = watch::channel(false);
+        let mut b = a.clone();
+        let start = Instant::now();
+        let (one, two) = tokio::join!(budget.pace(16384, &mut a), budget.pace(16384, &mut b));
+        one.unwrap();
+        two.unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(490));
+        budget.set(None);
+        budget.pace(1024, &mut a).await.unwrap();
     }
 
     #[test]

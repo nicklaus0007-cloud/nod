@@ -64,6 +64,7 @@ fn cache() -> &'static Mutex<HashMap<Tool, Resolved>> {
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
+    cmd.env_remove("NOD_CONTROL_TOKEN");
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd

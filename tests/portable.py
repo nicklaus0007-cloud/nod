@@ -1,5 +1,10 @@
 """Teste uniquement la copie temporaire de l'exécutable Windows livré."""
 import hashlib
+import os
+import secrets
+import urllib.error
+
+TOKEN = secrets.token_hex(32)
 import http.server
 import json
 import pathlib
@@ -12,7 +17,9 @@ import time
 import sys
 import urllib.request
 
-payload = bytes(range(256)) * 32768
+payload = hashlib.shake_256(b"NOD synthetic fixture").digest(8 * 1024 * 1024)
+hits = {}
+lock = threading.Lock()
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -29,6 +36,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         data = {"/expired.mp4": b"error_wrong_ip", "/ok.txt": b"Bonjour"}.get(self.path, payload)
         ranges = self.path.startswith("/ranges")
         requested = self.headers.get("Range") if ranges and "ignore" not in self.path else None
+        if requested and "adaptive" in self.path:
+            with lock:
+                hits[requested] = hits.get(requested, 0) + 1
+                first = hits[requested] == 1
+            if first and requested.startswith("bytes=0-"):
+                self.send_response(429)
+                self.send_header("Retry-After", "1")
+                self.end_headers()
+                return
         self.send_response(206 if requested else 200)
         if ranges:
             self.send_header("Accept-Ranges", "bytes")
@@ -45,7 +61,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if body:
             for pos in range(0, len(data), 65536):
-                self.wfile.write(data[pos:pos+65536])
+                try:
+                    self.wfile.write(data[pos:pos+65536])
+                except ConnectionError:
+                    return  # expected when the engine rejects malformed range responses
                 if self.path == "/new.mp4":
                     time.sleep(0.025)
                 elif ranges and "ignore" not in self.path:
@@ -54,7 +73,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
 def api(path, **body):
     req = urllib.request.Request(base + path, json.dumps(body).encode() if body else None,
-                                 {"Content-Type": "application/json"})
+                                 {"Content-Type": "application/json", "Authorization": "Bearer " + TOKEN})
     with urllib.request.urlopen(req, timeout=10) as res:
         return json.load(res)
 
@@ -87,7 +106,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                max_concurrent_downloads=2, bridge_port=port, overlay_position="top-right",
                overlay_remember_position=True, intercept_extensions=[])
     (store / "config.json").write_text(json.dumps(cfg))
-    app = subprocess.Popen([exe], cwd=root)
+    app = subprocess.Popen([exe], cwd=root, env=dict(os.environ, NOD_CONTROL_TOKEN=TOKEN))
     try:
         for _ in range(45):
             try:
@@ -98,16 +117,37 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         else:
             raise TimeoutError("Démarrage du pont local")
         if "--ranges" in sys.argv:
-            for mode in ("1", "8", "ignore"):
+            for path, headers in [
+                ("downloads", {}),
+                ("config", {"Origin": "https://example.test"}),
+                ("downloads", {"Origin": "moz-extension://01234567-89ab-cdef-0123-456789abcdef"}),
+            ]:
+                try:
+                    urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=5)
+                    raise AssertionError("Unexpected access to " + path)
+                except urllib.error.HTTPError as error:
+                    assert error.code == 403
+            browser = {"Origin": "moz-extension://01234567-89ab-cdef-0123-456789abcdef"}
+            with urllib.request.urlopen(urllib.request.Request(base + "config", headers=browser), timeout=5) as res:
+                assert res.headers["Access-Control-Allow-Origin"] == browser["Origin"]
+                assert "download_dir" not in json.load(res)
+            synthetic = api("downloads", url=url+"ok.txt", filename="session.txt",
+                            cookies="session=test-only", start_paused=True)
+            assert "cookies" not in synthetic
+            assert all("cookies" not in t for t in api("downloads"))
+            print("Local access and cookie checks OK", flush=True)
+            for mode in ("1", "8", "ignore", "adaptive") :
                 name = f"ranges-{mode}.bin"
                 start = time.monotonic()
-                key = api("downloads", url=url + name, filename=name, segments=1 if mode == "1" else 8)["id"]
+                key = api("downloads", url=url + name, filename=name, segments={"1": 1, "adaptive": 2}.get(mode, 8))["id"]
                 state = wait_end(key)
                 dest = pathlib.Path(state["output_path"])
                 print(mode, round(time.monotonic() - start, 2), dest.stat().st_size if dest.exists() else None,
                       dest.exists() and dest.read_bytes() == payload, flush=True)
                 assert state["stage"] == "completed" and dest.read_bytes() == payload
                 assert state["sha256"] == hashlib.sha256(payload).hexdigest()
+            assert len(hits) == 8 and sorted(hits.values()) == [1]*7 + [2], hits
+            print("8 blocks, 2 workers, one HTTP 429 recovered without repeating other blocks", flush=True)
             wrong = api("downloads", url=url+"ranges-wrong.bin", filename="ranges-wrong.bin", segments=8)
             failed = wait_end(wrong["id"])
             assert failed["stage"] == "failed"

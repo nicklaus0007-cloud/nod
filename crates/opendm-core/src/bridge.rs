@@ -5,8 +5,50 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use tower_http::cors::CorsLayer;
+use axum::{extract::Request, middleware::{self, Next}, response::Response};
+use axum::http::{header, HeaderMap, Method};
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
 use uuid::Uuid;
+
+// The desktop uses Tauri commands. Full HTTP control is opt-in for local automation.
+fn controller(headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::ORIGIN) { return false; }
+    let Ok(key) = std::env::var("NOD_CONTROL_TOKEN") else { return false; };
+    key.len() >= 32 && headers.get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok()).and_then(|s| s.strip_prefix("Bearer ")) == Some(key.as_str())
+}
+
+fn extension_origin(origin: &str) -> bool {
+    origin.strip_prefix("moz-extension://")
+        .and_then(|id| Uuid::parse_str(id).ok()).is_some()
+}
+
+async fn local_only(req: Request, next: Next) -> Result<Response, StatusCode> {
+    let headers = req.headers();
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !host.strip_prefix("127.0.0.1:").is_some_and(|p| p.parse::<u16>().is_ok()) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        if !extension_origin(origin.to_str().unwrap_or("")) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    } else if headers.get("sec-fetch-site").is_some_and(|v| v == "cross-site")
+        && headers.get("sec-fetch-mode").is_some_and(|v| v == "no-cors" || v == "navigate") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let path = req.uri().path();
+    let browser_route = matches!(path, "/api/health" | "/api/config" | "/api/probe"
+        | "/api/intercept/prompt" | "/api/refresh/wanted")
+        || (path.starts_with("/api/downloads/") && path.ends_with("/refresh"));
+    if !browser_route && !controller(headers) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let mut response = next.run(req).await;
+    response.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    Ok(response)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ProbeBody {
@@ -39,7 +81,11 @@ pub fn build_router(engine: OpenDmEngine) -> Router {
         .route("/api/downloads/:id/refresh", post(refresh_download))
         .route("/api/refresh/wanted", get(refresh_wanted))
         .route("/api/downloads/:id", delete(delete_download))
-        .layer(CorsLayer::permissive())
+        .layer(CorsLayer::new()
+            .allow_origin(AllowOrigin::predicate(|origin, _| extension_origin(origin.to_str().unwrap_or(""))))
+            .allow_methods([Method::GET, Method::POST, Method::PUT])
+            .allow_headers([header::CONTENT_TYPE]))
+        .layer(middleware::from_fn(local_only))
         .with_state(engine)
 }
 
@@ -62,18 +108,44 @@ async fn get_tools(State(engine): State<OpenDmEngine>) -> Json<crate::models::To
     Json(engine.get_tool_status().await)
 }
 
-async fn get_config(State(engine): State<OpenDmEngine>) -> Json<OpenDmConfig> {
-    Json(engine.get_config().await)
+async fn get_config(State(engine): State<OpenDmEngine>, headers: HeaderMap) -> Json<serde_json::Value> {
+    let cfg = engine.get_config().await;
+    if controller(&headers) { return Json(serde_json::json!(cfg)); }
+    Json(serde_json::json!({
+        "overlay_position": cfg.overlay_position,
+        "overlay_remember_position": cfg.overlay_remember_position,
+        "intercept_extensions": cfg.intercept_extensions,
+    }))
 }
 
 async fn put_config(
     State(engine): State<OpenDmEngine>,
-    Json(cfg): Json<OpenDmConfig>,
-) -> Result<Json<crate::models::ToolStatus>, (StatusCode, String)> {
+    headers: HeaderMap,
+    Json(input): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg: OpenDmConfig = if controller(&headers) {
+        serde_json::from_value(input).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
+    } else {
+        let mut current = engine.get_config().await;
+        if let Some(pos) = input.get("overlay_position").and_then(|v| v.as_str()) {
+            if !matches!(pos, "top-left" | "top-right" | "bottom-left" | "bottom-right" | "custom") {
+                return Err((StatusCode::BAD_REQUEST, "Position invalide".into()));
+            }
+            current.overlay_position = pos.to_string();
+        }
+        if let Some(remember) = input.get("overlay_remember_position").and_then(|v| v.as_bool()) {
+            current.overlay_remember_position = remember;
+        }
+        current
+    };
     engine
         .update_config(cfg)
         .await
-        .map(Json)
+        .map(|status| Json(if controller(&headers) {
+            serde_json::json!(status)
+        } else {
+            serde_json::json!({"ok": true})
+        }))
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 
@@ -108,36 +180,38 @@ async fn create_download(
 async fn prompt_intercept(
     State(engine): State<OpenDmEngine>,
     Json(req): Json<StartDownloadRequest>,
-) -> Result<Json<crate::models::PendingIntercept>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     engine
         .enqueue_pending_intercept(req)
         .await
-        .map(Json)
+        .map(|item| Json(serde_json::json!({ "id": item.id })))
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 
 async fn refresh_wanted(
     State(engine): State<OpenDmEngine>,
-) -> Json<Vec<crate::models::DownloadTask>> {
-    Json(engine.refresh_wanted().await)
+) -> Json<Vec<serde_json::Value>> {
+    Json(engine.refresh_wanted().await.into_iter().map(|t| serde_json::json!({
+        "id": t.id, "url": t.url.split('?').next(), "page_url": t.page_url, "referrer": t.referrer
+    })).collect())
 }
 
 async fn refresh_download(
     State(engine): State<OpenDmEngine>,
     Path(id): Path<Uuid>,
     Json(req): Json<crate::models::RefreshRequest>,
-) -> Result<Json<crate::models::DownloadTask>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     engine
         .refresh_task(id, req)
         .await
-        .map(Json)
+        .map(|task| Json(serde_json::json!({ "id": task.id })))
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 
 async fn take_pending(
     State(engine): State<OpenDmEngine>,
 ) -> Json<Option<crate::models::PendingIntercept>> {
-    Json(engine.take_pending_intercept().await)
+    Json(engine.take_pending_intercept().await.map(|mut item| { item.cookies = None; item }))
 }
 
 async fn pause_download(

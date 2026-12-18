@@ -89,12 +89,12 @@ export const BatchDownloadModal: React.FC<Props> = ({
             />
           </div>
           <div className="field" style={{ flex: 1 }}>
-            <label>Connexions</label>
+            <label>Connexions HTTP maximum par fichier</label>
             <input
               className="input"
               type="number"
               min={1}
-              max={16}
+              max={32}
               value={segments}
               onChange={(e) => setSegments(Number(e.target.value) || 8)}
             />

@@ -30,7 +30,9 @@ impl HistoryStore {
                 id TEXT PRIMARY KEY,
                 created_at TEXT NOT NULL,
                 payload TEXT NOT NULL
-            );",
+            );
+            UPDATE downloads SET payload = json_remove(payload, '$.cookies')
+            WHERE CASE WHEN json_valid(payload) THEN json_type(payload, '$.cookies') IS NOT NULL ELSE 0 END;",
         )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -123,7 +125,7 @@ mod tests {
             sha256: None,
             referrer: None,
             user_agent: None,
-            cookies: None,
+            cookies: Some("session=test-only".to_owned()),
             download_subtitles: false,
             error: None,
             created_at: now,
@@ -133,11 +135,24 @@ mod tests {
         };
 
         store.upsert(&task).unwrap();
+        assert!(serde_json::to_value(&task).unwrap().get("cookies").is_none());
         let loaded = store.load_all().unwrap();
         assert_eq!(loaded.len(), 1);
+        assert!(loaded[0].cookies.is_none());
         assert_eq!(loaded[0].id, id);
         assert_eq!(loaded[0].filename, "file.zip");
 
+        // Simulate an existing 0.1.x row and check the migration on reopen.
+        store.conn.lock().unwrap().execute(
+            "UPDATE downloads SET payload=json_set(payload,'$.cookies','session=test-only')", []
+        ).unwrap();
+        drop(store);
+        let store = HistoryStore::open(&db_path).unwrap();
+        let raw: String = store.conn.lock().unwrap().query_row(
+            "SELECT payload FROM downloads", [], |row| row.get(0)
+        ).unwrap();
+        assert!(!raw.contains("session=test-only"));
+        assert_eq!(store.load_all().unwrap()[0].id, id);
         store.delete(id).unwrap();
         assert!(store.load_all().unwrap().is_empty());
     }

@@ -32,6 +32,7 @@ pub struct OpenDmEngine {
     pub cancel_tokens: Arc<RwLock<HashMap<Uuid, watch::Sender<bool>>>>,
     pub pending_intercepts: Arc<RwLock<VecDeque<PendingIntercept>>>,
     pub history: HistoryStore,
+    http_budget: Arc<downloader::HttpBudget>,
     pub queue_semaphore: Arc<RwLock<Arc<Semaphore>>>,
 }
 
@@ -70,13 +71,14 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.1.2 (New Open Download)")
+            .user_agent("NOD/0.2.0 (New Open Download)")
             .build()?;
 
-        let semaphore = Arc::new(Semaphore::new(cfg.max_concurrent_downloads.max(1)));
+        let semaphore = Arc::new(Semaphore::new(cfg.max_concurrent_downloads.clamp(1, 16)));
 
         let engine = Self {
             client,
+            http_budget: Arc::new(downloader::HttpBudget::new(cfg.bandwidth_limit_kbps)),
             config: Arc::new(RwLock::new(cfg)),
             tool_status: Arc::new(RwLock::new(tools)),
             tasks: Arc::new(RwLock::new(tasks_map)),
@@ -122,8 +124,11 @@ impl OpenDmEngine {
     pub async fn update_config(&self, new_cfg: OpenDmConfig) -> Result<ToolStatus> {
         let tools = config::initialize_environment(&new_cfg).await?;
         config::save_config(&new_cfg).await?;
-        let new_sem = Arc::new(Semaphore::new(new_cfg.max_concurrent_downloads.max(1)));
-        *self.queue_semaphore.write().await = new_sem;
+        self.http_budget.set(new_cfg.bandwidth_limit_kbps);
+        if self.config.read().await.max_concurrent_downloads != new_cfg.max_concurrent_downloads {
+            let new_sem = Arc::new(Semaphore::new(new_cfg.max_concurrent_downloads.clamp(1, 16)));
+            *self.queue_semaphore.write().await = new_sem;
+        }
         *self.config.write().await = new_cfg;
         *self.tool_status.write().await = tools.clone();
         Ok(tools)
@@ -231,7 +236,7 @@ impl OpenDmEngine {
         let filename = output_path.file_name().and_then(|s| s.to_str())
             .unwrap_or(&filename).to_owned();
         let category = detector::categorize_filename(&filename, &probe.content_type);
-        let segments = req.segments.unwrap_or(cfg.default_segments).max(1);
+        let segments = req.segments.unwrap_or(cfg.default_segments).clamp(1, 32);
 
         let is_scheduled = req
             .scheduled_at
@@ -351,7 +356,7 @@ impl OpenDmEngine {
                     probe.total_bytes,
                     probe.supports_ranges,
                     task_snapshot.segments,
-                    cfg.bandwidth_limit_kbps,
+                    self.http_budget.clone(),
                     req_headers,
                     cancel_rx,
                     move |downloaded, total, speed, segs| {
