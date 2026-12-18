@@ -2,7 +2,28 @@
 //! Each worker owns a separate file cursor and one 40-byte checkpoint slot.
 use crate::downloader::{remove_if_present, SegmentSpec};
 use anyhow::{anyhow, ensure, Result};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
+use ring::digest::{Context, SHA256};
+
+pub(crate) fn new_hash() -> Context {
+    Context::new(&SHA256)
+}
+
+// Mark only newly created, empty data files. If sparse files are unsupported
+// the same set_len and disjoint writes work with ordinary allocation.
+#[cfg(windows)]
+fn enable_sparse(file: &File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
+    let mut returned = 0u32;
+    // SAFETY: the live file owns this synchronous handle for the entire call.
+    // SET_SPARSE takes no buffers when enabling. No overlapped IO is requested.
+    unsafe {
+        let _ = DeviceIoControl(file.as_raw_handle(), FSCTL_SET_SPARSE,
+            std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut());
+    }
+}
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use tokio::fs::{self, File};
@@ -36,6 +57,8 @@ impl RangeFile {
         remove_if_present(stamp).await?;
         self.clear().await?;
         let mut data = File::options().write(true).create_new(true).open(&self.data).await?;
+        #[cfg(windows)]
+        if total >= 8 << 20 { enable_sparse(&data); }
         data.set_len(total).await?;
         let map = File::options().write(true).create_new(true).open(&self.map).await?;
         map.set_len(size).await?;
@@ -46,7 +69,7 @@ impl RangeFile {
                 if meta.len() == 0 || meta.len() > spec.end - spec.start + 1 { continue; }
                 let mut old = File::open(&spec.part_path).await?;
                 data.seek(SeekFrom::Start(spec.start)).await?;
-                let mut hash = Sha256::new();
+                let mut hash = new_hash();
                 let mut left = meta.len();
                 let mut buf = vec![0; 256 * 1024];
                 while left > 0 {
@@ -78,10 +101,10 @@ impl RangeFile {
         Ok(file)
     }
 
-    pub async fn save(&self, index: u8, count: u64, hash: &Sha256) -> Result<()> {
+    pub async fn save(&self, index: u8, count: u64, hash: &Context) -> Result<()> {
         let mut slot = [0u8; SLOT];
         slot[..8].copy_from_slice(&count.to_le_bytes());
-        slot[8..].copy_from_slice(&hash.clone().finalize());
+        slot[8..].copy_from_slice(hash.clone().finish().as_ref());
         let mut file = File::options().write(true).open(&self.map).await?;
         file.seek(SeekFrom::Start(index as u64 * SLOT as u64)).await?;
         file.write_all(&slot).await?;
@@ -99,15 +122,15 @@ impl RangeFile {
         }).collect())
     }
 
-    pub async fn resume_hash(&self, spec: &SegmentSpec, count: u64) -> Result<Option<Sha256>> {
-        if count == 0 { return Ok(Some(Sha256::new())); }
+    pub async fn resume_hash(&self, spec: &SegmentSpec, count: u64) -> Result<Option<Context>> {
+        if count == 0 { return Ok(Some(new_hash())); }
         let mut slot = [0u8; SLOT];
         let mut map = File::open(&self.map).await?;
         map.seek(SeekFrom::Start(spec.index as u64 * SLOT as u64)).await?;
         map.read_exact(&mut slot).await?;
         let mut file = File::open(&self.data).await?;
         file.seek(SeekFrom::Start(spec.start)).await?;
-        let mut hash = Sha256::new();
+        let mut hash = new_hash();
         let mut left = count;
         let mut buf = vec![0; 256 * 1024];
         while left > 0 {
@@ -116,7 +139,7 @@ impl RangeFile {
             hash.update(&buf[..n]);
             left -= n as u64;
         }
-        Ok((hash.clone().finalize()[..] == slot[8..]).then_some(hash))
+        Ok((hash.clone().finish().as_ref()[..] == slot[8..]).then_some(hash))
     }
 }
 
@@ -155,7 +178,7 @@ fn verify_sync(path: &Path, mut map: Vec<u8>, ready: Option<std::sync::mpsc::Rec
         let (recycle, free) = sync_channel::<Vec<u8>>(4);
         let worker = if size >= 8 * 1024 * 1024 {
             std::thread::Builder::new().name("nod-sha256".into()).spawn_scoped(scope, move || {
-                let mut hash = Sha256::new();
+                let mut hash = new_hash();
                 for (bytes, n) in receive {
                     hash.update(&bytes[..n]);
                     let _ = recycle.try_send(bytes);
@@ -163,7 +186,7 @@ fn verify_sync(path: &Path, mut map: Vec<u8>, ready: Option<std::sync::mpsc::Rec
                 hash
             }).ok()
         } else { None };
-        let mut whole = Sha256::new();
+        let mut whole = new_hash();
         let mut buf = vec![0; BUFFER];
         for (index, slot) in map.chunks_exact_mut(SLOT).enumerate() {
             if let (Some(rx), Some(slots)) = (&ready, &mut checkpoints) {
@@ -178,7 +201,7 @@ fn verify_sync(path: &Path, mut map: Vec<u8>, ready: Option<std::sync::mpsc::Rec
             let mut left = u64::from_le_bytes(slot[..8].try_into().unwrap());
             let expected = if index as u64 + 1 == blocks { size - chunk * (blocks - 1) } else { chunk };
             ensure!(left != 0 && left == expected, "Bloc {} incomplet", index + 1);
-            let mut part = Sha256::new();
+            let mut part = new_hash();
             while left > 0 {
                 let n = left.min(BUFFER as u64) as usize;
                 file.read_exact(&mut buf[..n])?;
@@ -191,7 +214,7 @@ fn verify_sync(path: &Path, mut map: Vec<u8>, ready: Option<std::sync::mpsc::Rec
                 }
                 left -= n as u64;
             }
-            ensure!(part.finalize()[..] == slot[8..],
+            ensure!(part.finish().as_ref()[..] == slot[8..],
                 "Contrôle SHA-256 du bloc {} en échec. Reprenez le téléchargement.", index + 1);
         }
         drop(send);
@@ -199,7 +222,8 @@ fn verify_sync(path: &Path, mut map: Vec<u8>, ready: Option<std::sync::mpsc::Rec
             whole = thread.join().map_err(|_| anyhow!("Calcul SHA-256 interrompu"))?;
         }
         ensure!(file.metadata()?.len() == size, "La taille du fichier a changé pendant le contrôle");
-        Ok(format!("{:x}", whole.finalize()))
+        let digest = whole.finish();
+        Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>())
     })
 }
 
@@ -238,7 +262,7 @@ mod tests {
         let shared = RangeFile::new(&data);
         fs::write(&shared.map, [0; 2*SLOT]).await.unwrap();
         for spec in crate::downloader::plan_segments(bytes.len() as u64, 2, &data) {
-            let mut part = Sha256::new();
+            let mut part = new_hash();
             part.update(&bytes[spec.start as usize..=spec.end as usize]);
             shared.save(spec.index, spec.end - spec.start + 1, &part).await.unwrap();
         }

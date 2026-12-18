@@ -368,7 +368,7 @@ where
                     ) => {
                         drop(permit);
                         if hdrs.validator.is_none() && seg_counter.load(Ordering::Relaxed) != 0 {
-                            shared.save(spec.index, 0, &Sha256::new()).await?;
+                            shared.save(spec.index, 0, &crate::range_file::new_hash()).await?;
                             counter.fetch_sub(seg_counter.swap(0, Ordering::Relaxed), Ordering::Relaxed);
                         }
                     }
@@ -491,10 +491,10 @@ async fn download_segment(
         Some(hash) => hash,
         None => {
             // A torn checkpoint or damaged data invalidates just this block.
-            shared.save(spec.index, 0, &Sha256::new()).await?;
+            shared.save(spec.index, 0, &crate::range_file::new_hash()).await?;
             counter.fetch_sub(seg_counter.swap(0, Ordering::Relaxed), Ordering::Relaxed);
             existing = 0;
-            Sha256::new()
+            crate::range_file::new_hash()
         }
     };
     if existing == segment_len {
@@ -545,7 +545,8 @@ async fn download_segment(
     seg_status.store(STATUS_RECEIVING, Ordering::Relaxed);
     let file = shared.writer(range_start).await?;
     let mut checkpoint = if existing == 0 { 512 * 1024 } else { existing + 4 * 1024 * 1024 };
-    let mut file = BufWriter::with_capacity(256 * 1024, file);
+    let capacity = if segment_len >= 2 << 20 { 1024 * 1024 } else { 256 * 1024 };
+    let mut file = BufWriter::with_capacity(capacity, file);
 
     let mut stream = resp.bytes_stream();
     loop {

@@ -1,6 +1,6 @@
 [package]
 name = "opendm-core"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "Core download, streaming, muxing, and web-interception engine for OpenDM"
 
@@ -28,3 +28,7 @@ url = "2.5"
 uuid = { version = "1.10", features = ["v4", "serde"] }
 
 tempfile = "3.27"
+ring = "0.17.14"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
