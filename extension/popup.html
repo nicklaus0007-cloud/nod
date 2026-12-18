@@ -43,6 +43,9 @@
         cursor: pointer;
         margin-bottom: 10px;
       }
+      button:disabled { opacity: .6; cursor: default; }
+      #renew { border-top: 1px solid #334155; margin-top: 10px; }
+      #renew p { font-size: 12px; color: #cbd5e1; }
       button:hover { background: #1544ad; }
       button.secondary {
         background: #1c2839;
@@ -126,6 +129,10 @@
 
     <button id="downloadPageBtn">Télécharger avec NOD</button>
 
+    <section id="renew" hidden>
+      <div class="section-title">Lien expiré</div>
+      <p>Vérifiez l’épisode et la qualité avant de reprendre. En cas de doute, rechargez la page et lancez uniquement la vidéo souhaitée.</p>
+    </section>
     <div class="section-title">Flux détectés sur cet onglet</div>
     <div id="mediaList" style="color: #94a3b8; font-size: 12px;">
       Aucun flux détecté

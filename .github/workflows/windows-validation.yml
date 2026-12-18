@@ -2,6 +2,19 @@ name: NOD Windows validation
 on:
   push:
     branches: [development/nod-020]
+    paths:
+      - 'crates/**'
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'public/**'
+      - 'tests/**'
+      - '!tests/extension.mjs'
+      - '!tests/firefox-local.mjs'
+      - 'Cargo.*'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - 'vite.config.*'
+      - 'index.html'
 permissions:
   contents: write
 jobs:

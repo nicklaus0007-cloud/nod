@@ -68,44 +68,67 @@ async function init() {
   });
 
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
-  pageBtn.addEventListener("click", () => {
-    if (!tab?.url) return;
-    ext.runtime.sendMessage({ type: "SEND_TO_OPENDM", url: tab.url }, () => {
-      window.close();
-    });
-  });
-
-  if (tab?.id != null) {
-    ext.runtime.sendMessage(
-      { type: "GET_TAB_MEDIA", tabId: tab.id },
-      (resp) => {
-        const items = resp?.media || [];
-        if (items.length === 0) return;
-        mediaList.innerHTML = "";
-        for (const url of items) {
-          const row = document.createElement("div");
-          row.className = "media-item";
-          const span = document.createElement("span");
-          span.className = "media-url";
-          span.title = url;
-          span.textContent = url;
-
-          const btn = document.createElement("button");
-          btn.className = "mini-btn";
-          btn.textContent = "DL";
-          btn.onclick = () => {
-            ext.runtime.sendMessage({ type: "SEND_TO_OPENDM", url }, () =>
-              window.close()
-            );
-          };
-
-          row.appendChild(span);
-          row.appendChild(btn);
-          mediaList.appendChild(row);
-        }
-      }
-    );
+  if (!tab?.url) return;
+  async function send(url, button) {
+    button.disabled = true;
+    const result = await ext.runtime.sendMessage({type: "SEND_TO_OPENDM", url,
+      page_url: tab.url, referrer: tab.url}).catch(() => null);
+    if (result?.ok) return window.close();
+    button.disabled = false;
+    button.textContent = "Réessayer";
   }
+  pageBtn.onclick = () => send(tab.url, pageBtn);
+
+  const tabId = tab.id;
+  const {media = []} = await ext.runtime.sendMessage({type: "GET_TAB_MEDIA", tabId});
+  if (media.length) mediaList.replaceChildren();
+  for (const url of media) {
+    const row = document.createElement("div");
+    row.className = "media-item";
+    const span = document.createElement("span");
+    span.className = "media-url";
+    span.title = span.textContent = label(url);
+    const btn = document.createElement("button");
+    btn.className = "mini-btn";
+    btn.textContent = "Télécharger";
+    btn.onclick = () => send(url, btn);
+    row.append(span, btn);
+    mediaList.append(row);
+  }
+
+  const response = await ext.runtime.sendMessage({type: "RENEW_CHOICES", tabId});
+  if (!response?.groups?.length) return;
+  const panel = document.getElementById("renew");
+  panel.hidden = false;
+  for (const {id, items} of response.groups) {
+    const select = document.createElement("select");
+    const title = "Reprise " + id.slice(0, 8);
+    select.setAttribute("aria-label", title);
+    select.add(new Option(title + " · Choisir le flux", ""));
+    items.forEach(({url}, i) => select.add(new Option((i + 1) + " · " + label(url), String(i))));
+    const btn = document.createElement("button");
+    btn.textContent = "Reprendre ce téléchargement";
+    btn.disabled = true;
+    select.onchange = () => { btn.disabled = !select.value; };
+    btn.onclick = async () => {
+      btn.disabled = select.disabled = true;
+      const result = await ext.runtime.sendMessage({type: "RENEW_SELECTED", tabId, id,
+        url: items[Number(select.value)].url}).catch(() => null);
+      btn.textContent = result?.ok ? "Reprise envoyée" : "Rouvrir le menu et réessayer";
+    };
+    panel.append(select, btn);
+  }
+}
+
+// Only display short media identifiers. Signed query strings stay in memory.
+function label(url) {
+  const link = new URL(url);
+  const fields = [];
+  for (const [key, value] of link.searchParams) {
+    if (/^(id|episode|quality|height|resolution|lang|audio|video)$/i.test(key) &&
+        /^[a-z0-9._-]{1,24}$/i.test(value)) fields.push(key + "=" + value);
+  }
+  return [...fields, link.hostname + link.pathname].join(" · ");
 }
 
 init();

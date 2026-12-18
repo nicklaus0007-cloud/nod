@@ -1,0 +1,43 @@
+name: NOD Firefox validation
+on:
+  push:
+    branches: [development/nod-020]
+    paths:
+      - 'extension/**'
+      - 'tests/extension.mjs'
+      - 'tests/firefox-local.mjs'
+      - '.github/workflows/firefox-validation.yml'
+      - 'nod_new_open_download-*.zip'
+permissions:
+  contents: read
+jobs:
+  firefox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Validate scripts and simulate link renewal
+        run: |
+          for f in extension/*.js tests/firefox-local.mjs; do node --check "$f"; done
+          node tests/extension.mjs
+      - name: Compare release ZIP with all extension sources
+        shell: python
+        run: |
+          import hashlib, json, pathlib, zipfile
+          root = pathlib.Path("extension")
+          version = json.loads((root / "manifest.json").read_text())["version"]
+          package = pathlib.Path(f"nod_new_open_download-{version}.zip")
+          files = {f.relative_to(root).as_posix(): f for f in root.rglob("*") if f.is_file()}
+          with zipfile.ZipFile(package) as archive:
+              assert sorted(archive.namelist()) == sorted([*files, "icons/"])
+              for name, path in files.items():
+                  data = archive.read(name)
+                  expected = path.read_bytes()
+                  if path.suffix in {".js", ".json", ".html"}:
+                      data = data.replace(b"\r\n", b"\n")
+                      expected = expected.replace(b"\r\n", b"\n")
+                  assert data == expected, name
+          print("Verified", len(files), "files", hashlib.sha256(package.read_bytes()).hexdigest())

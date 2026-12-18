@@ -4,7 +4,7 @@ const event = () => ({ addListener(handler) { this.fire = handler; } });
 const actions = [];
 const page = "https://example.test/film";
 globalThis.browser = {
-  runtime: { onInstalled: event(), onMessage: event() },
+  runtime: { getURL: name => "moz-extension://nod/" + name, onInstalled: event(), onMessage: event() },
   tabs: { onRemoved: event(), get: async () => ({ url: page }) },
   contextMenus: { onClicked: event() },
   webRequest: { onBeforeRequest: event(), onHeadersReceived: event() },
@@ -28,22 +28,67 @@ assert.deepEqual(actions.splice(0), [["prompt", item.url]]);
 ok = true;
 await browser.downloads.onCreated.fire(item);
 assert.deepEqual(actions.splice(0), [["prompt", item.url], "cancel", "erase"]);
-async function media(url, type = "media") {
-  browser.webRequest.onBeforeRequest.fire({tabId: 1, url, type});
-  await new Promise(resolve => setImmediate(resolve));
-}
-await media(page + ".mp4");
-wanted = [{id: "test", url: page + ".m3u8?old", page_url: page}];
-await media(page, "main_frame");
-await media(page + ".mp4");
-assert.equal(actions.length, 0);
+const pause = () => new Promise(resolve => setTimeout(resolve, 950));
+const nav = () => browser.webRequest.onBeforeRequest.fire({tabId: 1, type: "main_frame"});
+const media = (url, statusCode = 200, value = "application/vnd.apple.mpegurl") =>
+  browser.webRequest.onHeadersReceived.fire({tabId: 1, url, statusCode,
+    responseHeaders: [{name:"Content-Type", value}]});
+const popup = (type, options = {}) => new Promise(resolve => {
+  browser.runtime.onMessage.fire({type, tabId:1, ...options},
+    {url: browser.runtime.getURL("popup.html")}, resolve);
+});
+const path = page + ".m3u8";
+const fresh = path + "?token=new";
+wanted = [{id:"test",url:path,page_url:page}];
+nav();
+media("https://example.test/advert.m3u8");
+media("https://other.test/film.m3u8");
+media(fresh, 403);
+media(fresh, 200, "text/html");
+browser.webRequest.onBeforeRequest.fire({tabId:1, url:fresh, type:"media"});
+await pause();
+assert.deepEqual(actions, []);
+media(fresh);
+nav();
+await pause();
+assert.deepEqual(actions, []);
+const first = path + "?episode=1";
+const second = path + "?episode=2";
+media(first);
+media(second);
+await pause();
+assert.deepEqual(actions, []);
+const {groups} = await popup("RENEW_CHOICES");
+assert.deepEqual(groups[0].items.map(i=>i.url),[first,second]);
+assert.equal((await popup("RENEW_SELECTED",{id:"test",url:fresh})).ok,false);
+assert.equal((await popup("RENEW_SELECTED",{id:"test",url:second})).ok,true);
+assert.deepEqual(actions.splice(0), [["refresh", second]]);
+nav();
+assert.equal((await popup("RENEW_SELECTED",{id:"test",url:second})).ok,false);
+wanted = [{id:"a",url:path,page_url:page},{id:"b",url:path,page_url:page}];
+media(fresh);
+await pause();
+assert.deepEqual(actions, []);
+nav();
+wanted = [{id:"a",url:path,page_url:page+"?other",referrer:page}];
+media(fresh);
+await pause();
+assert.deepEqual(actions, []);
+nav();
+wanted = [{id:"a",url:path,page_url:page}];
+media(first);
+await pause();
+assert.deepEqual(actions, []);
+nav();
 ok = false;
-await media("https://example.test/advert.m3u8");
-await media("https://other.test/film.m3u8");
-assert.equal(actions.length, 0);
-await media(page + ".m3u8?first");
+media(fresh);
+await pause();
 ok = true;
-await media(page + ".m3u8?second");
-await media(page + ".m3u8?duplicate");
-assert.deepEqual(actions, [["refresh", page + ".m3u8?first"], ["refresh", page + ".m3u8?second"]]);
-console.log("OK — interception et rafraîchissement simulés");
+nav();
+media(fresh,206);
+await pause();
+nav();
+media(fresh);
+await pause();
+assert.deepEqual(actions,[["refresh",fresh],["refresh",fresh]]);
+console.log("OK — interception, validation HTTP, navigation, ambiguïté, choix et reprise");

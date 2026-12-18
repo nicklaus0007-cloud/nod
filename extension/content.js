@@ -3,6 +3,10 @@
   if (window.__opendmInjected) return;
   window.__opendmInjected = true;
 
+  function message(payload, callback) {
+    ext.runtime.sendMessage(payload).then(callback, () => callback?.({ok: false}));
+  }
+
   let settings = {
     overlayPosition: "top-right",
     overlayRememberPosition: true,
@@ -37,7 +41,7 @@
     if (entry) return entry;
     entry = { result: null, promise: null };
     entry.promise = new Promise((resolve) =>
-      ext.runtime.sendMessage({
+      message({
         type: "PROBE_MEDIA",
         url,
         referrer: referrer || undefined,
@@ -71,7 +75,7 @@
   }
 
   function loadSettings() {
-    ext.runtime.sendMessage({ type: "GET_OVERLAY_SETTINGS" }, (resp) => {
+    message({ type: "GET_OVERLAY_SETTINGS" }, (resp) => {
       if (resp?.ok && resp.settings) {
         settings = resp.settings;
         positionBar();
@@ -316,7 +320,7 @@
     const btn = document.createElement("button");
     btn.className = "opendm-item";
     btn.textContent = text;
-    if (title) btn.title = title;
+    if (title) btn.title = /^https?:/i.test(title) ? title.split("?")[0] : title;
     btn.onclick = onclick;
     menuEl.appendChild(btn);
   }
@@ -326,7 +330,9 @@
     if (path.includes(".m3u8")) return "Flux HLS";
     if (path.includes(".mpd")) return "Flux DASH";
     const ext = path.match(/\.(mp4|m4v|mkv|mov|webm|m4a|mp3|aac|ogg|opus|flac|wav)$/)?.[1];
-    return ext ? `Fichier .${ext}` : "Flux du lecteur";
+    const episode = new URL(url).searchParams.get("episode");
+    const suffix = episode && /^[0-9]{1,5}$/.test(episode) ? " · épisode " + episode : "";
+    return (ext ? "Fichier ." + ext : "Flux du lecteur") + suffix;
   }
 
   // Adresse directe lue par le <video>/<audio> (hors blob: des lecteurs MSE).
@@ -339,16 +345,21 @@
 
   // Un lecteur HLS charge d'abord la liste « maître » puis une liste par qualité :
   // on ne garde que la première chargée (la maître), yt-dlp en tirera les qualités.
-  // Les fichiers directs sont dédoublonnés par chemin (jetons différents).
+  // Préserver les épisodes distincts servis par le même chemin.
   function pickStreams(sniffed) {
     const direct = playerSource();
     const list = [...(sniffed || [])].reverse(); // du plus ancien au plus récent
-    const manifest = list.find(isManifest) || null;
+    const manifest = direct && isManifest(direct) ? direct : list.find(isManifest) || null;
     const files = [];
     const seen = new Set();
-    for (const u of [direct, ...list]) {
+    for (const u of [direct, ...(sniffed || [])]) {
       if (!u || isManifest(u)) continue;
-      const key = u.split("?")[0];
+      const link = new URL(u);
+      for (const key of [...link.searchParams.keys()]) {
+        if (/^(token|access_token|expires?|signature|sig|policy|key-pair-id|hdnts|hdnea)$/i.test(key))
+          link.searchParams.delete(key);
+      }
+      const key = link.href;
       if (seen.has(key)) continue;
       seen.add(key);
       files.push(u);
@@ -506,7 +517,7 @@
     render();
 
     const media = await new Promise((resolve) =>
-      ext.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, (r) => {
+      message({ type: "GET_TAB_MEDIA" }, (r) => {
         void ext.runtime.lastError;
         resolve(r || {});
       })
@@ -545,7 +556,7 @@
     if (menuEl) menuEl.classList.remove("open");
     dismissedUrl = window.location.href;
     if (barEl) barEl.style.display = "none";
-    ext.runtime.sendMessage({
+    message({
       type: "SEND_TO_OPENDM",
       // Page intégrée (iframe) : la page parente ; flux : la page du lecteur (dans payload).
       referrer: document.referrer || window.location.href,
@@ -581,7 +592,7 @@
   }
 
   function prefetchManifest() {
-    ext.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, (r) => {
+    message({ type: "GET_TAB_MEDIA" }, (r) => {
       void ext.runtime.lastError;
       const { manifest } = pickStreams(r?.media || []);
       if (manifest) requestProbe(manifest, window.location.href);
@@ -596,7 +607,7 @@
     if (!force && area === lastCandidateArea) return;
     lastCandidateArea = area;
     try {
-      ext.runtime.sendMessage({ type: "MEDIA_CANDIDATE", area }, (resp) => {
+      message({ type: "MEDIA_CANDIDATE", area }, (resp) => {
         void ext.runtime.lastError;
         const show = Boolean(resp?.show);
         const sniffedBefore = tabSniffed;

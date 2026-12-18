@@ -28,8 +28,8 @@ function electFrame(tabId) {
   return best > 0 ? winner : null;
 }
 
-ext.runtime.onInstalled.addListener(() => {
-  ext.storage.local.set({
+ext.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === "install") ext.storage.local.set({
     autoIntercept: true,
     overlayPosition: "top-right",
     overlayRememberPosition: true,
@@ -52,7 +52,7 @@ ext.contextMenus.onClicked.addListener((info, tab) => {
 // Repère les flux audio / vidéo lus par la page (HLS .m3u8, DASH .mpd, fichiers directs).
 // Beaucoup de lecteurs servent la vidéo depuis une adresse sans extension
 // (jeton, CDN) : on se fie aussi au type de requête et au Content-Type.
-function rememberMedia(tabId, url, details) {
+function rememberMedia(tabId, url) {
   if (tabId < 0 || !/^https?:/i.test(url)) return;
   const path = url.toLowerCase().split("?")[0];
   // Morceaux d'un flux déjà repéré par son manifeste : inutiles seuls.
@@ -62,96 +62,106 @@ function rememberMedia(tabId, url, details) {
   list.unshift(url);
   if (list.length > 15) list.pop();
   detectedMediaByTab.set(tabId, list);
-  maybeRefreshExpired(tabId, url, details).catch(() => {});
 }
 
-// --- Rafraîchissement des liens expirés (comme IDM) ---
-// NOD rouvre la page d'origine d'un téléchargement dont le lien a expiré ;
-// dès que cette page relit la vidéo, on lui transmet le nouveau lien.
-let wantedCache = { at: 0, list: [] };
-const recentlyRefreshed = new Map(); // taskId -> horodatage
+// Only successful media responses can renew a link. A request alone may be an expired URL.
+const confirmed = new Map();
+const refreshing = new Set();
+const recent = new Map();
+const lifetime = 120000;
+const authParam = /^(token|access_token|expires?|signature|sig|policy|key-pair-id|hdnts|hdnea|x-amz-(algorithm|credential|date|expires|security-token|signature|signedheaders))$/i;
 
-async function getRefreshWanted() {
-  if (Date.now() - wantedCache.at < 3000) return wantedCache.list;
-  try {
-    const res = await fetch(`${OPENDM_URL}/api/refresh/wanted`);
-    wantedCache = { at: Date.now(), list: res.ok ? await res.json() : [] };
-  } catch {
-    wantedCache = { at: Date.now(), list: [] };
-  }
-  return wantedCache.list;
+function forgetTab(tabId) {
+  clearTimeout(confirmed.get(tabId)?.timer);
+  confirmed.delete(tabId);
+  detectedMediaByTab.delete(tabId);
+  mediaCandidatesByTab.delete(tabId);
 }
 
-const sansFragment = (u) => String(u || "").split("#")[0];
-const isManifestUrl = (u) => /\.(m3u8|mpd)(\?|$)/i.test(String(u || "").split("?")[0] + "?");
-
-async function maybeRefreshExpired(tabId, mediaUrl, details) {
-  const wanted = await getRefreshWanted();
-  if (!wanted.length) return;
-  let tabUrl = "";
-  try {
-    tabUrl = (await ext.tabs.get(tabId))?.url || "";
-  } catch {
-    /* onglet fermé */
+function confirmMedia(details) {
+  const {tabId, url} = details;
+  if (!detectedMediaByTab.get(tabId)?.includes(url)) return;
+  const state = confirmed.get(tabId) || {items: new Map(), overflow: false};
+  confirmed.set(tabId, state);
+  const frame = details.documentUrl || details.originUrl || "";
+  const previous = state.items.get(url);
+  if (previous && previous.frame === frame && Date.now() - previous.time < 3000) return;
+  state.items.set(url, {url, frame, time: Date.now()});
+  if (state.items.size > 30) {
+    state.items.delete(state.items.keys().next().value);
+    state.overflow = true;
   }
-  const frameUrl = details?.documentUrl || details?.originUrl || "";
-  for (const task of wanted) {
-    const last = recentlyRefreshed.get(task.id) || 0;
-    if (Date.now() - last < 15000) continue;
-    // Même type de lien : liste HLS/DASH ↔ liste, fichier ↔ fichier.
-    if (isManifestUrl(task.url) !== isManifestUrl(mediaUrl)) continue;
-    const samePage =
-      (task.page_url && sansFragment(task.page_url) === sansFragment(tabUrl)) ||
-      (task.referrer && frameUrl && sansFragment(task.referrer) === sansFragment(frameUrl)) ||
-      (task.referrer && sansFragment(task.referrer) === sansFragment(tabUrl));
-    if (!samePage) continue;
-    // A replay can load an advert or a different episode before the desired media.
-    const original = new URL(task.url);
-    const candidate = new URL(mediaUrl);
-    if (original.pathname !== candidate.pathname) continue;
-    if (original.origin !== candidate.origin) continue;
-    recentlyRefreshed.set(task.id, Date.now());
-    try {
-      const res = await fetch(`${OPENDM_URL}/api/downloads/${task.id}/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url: mediaUrl,
-          referrer: frameUrl || task.referrer || tabUrl,
-          user_agent: navigator.userAgent,
-          cookies: await getCookieHeader(mediaUrl),
-        }),
-      });
-      if (!res.ok) recentlyRefreshed.delete(task.id);
-    } catch (error) {
-      recentlyRefreshed.delete(task.id);
-      throw error;
-    } finally {
-      wantedCache.at = 0;
+  clearTimeout(state.timer);
+  state.timer = setTimeout(() => renew(tabId, state).catch(() => {}), 800);
+}
+
+async function choices(tabId, state) {
+  if (!state || state !== confirmed.get(tabId)) return [];
+  const res = await fetch(OPENDM_URL + "/api/refresh/wanted");
+  if (!res.ok) throw new Error("NOD indisponible");
+  const tasks = await res.json();
+  if (!tasks.length) return [];
+  const page = (await ext.tabs.get(tabId))?.url;
+  if (!page || state !== confirmed.get(tabId)) return [];
+  const groups = [];
+  for (const [id, time] of recent) if (Date.now() - time >= 15000) recent.delete(id);
+  for (const task of tasks) {
+    if (recent.has(task.id) || refreshing.has(task.id)) continue;
+    if ((task.page_url || task.referrer) !== page) continue;
+    let original;
+    try { original = new URL(task.url); } catch { continue; }
+    const items = [];
+    for (const item of state.items.values()) {
+      if (Date.now() - item.time > lifetime) continue;
+      if (task.referrer && task.referrer !== page && task.referrer !== item.frame) continue;
+      const link = new URL(item.url);
+      if (link.username || link.password || link.origin !== original.origin ||
+          link.pathname !== original.pathname) continue;
+      items.push(item);
     }
-    return;
+    if (items.length) groups.push({id: task.id, items, page});
   }
+  return groups;
+}
+
+async function renew(tabId, state, selection) {
+  const groups = await choices(tabId, state);
+  for (const group of groups) {
+    const {id, items, page} = group;
+    if (selection && selection.id !== id) continue;
+    const item = selection ? items.find(i => i.url === selection.url) : items[0];
+    if (!item || refreshing.has(id) || recent.has(id)) continue;
+    if (!selection && (state.overflow || items.length !== 1 ||
+        groups.some(g => g !== group && g.items.includes(item)) ||
+        [...new URL(item.url).searchParams.keys()].some(key => !authParam.test(key)))) continue;
+    refreshing.add(id);
+    try {
+      const cookies = await getCookieHeader(item.url);
+      if ((await ext.tabs.get(tabId))?.url !== page ||
+          state !== confirmed.get(tabId) || state.items.get(item.url) !== item) continue;
+      if (!selection && [...state.items.values()].some(other =>
+          other !== item && Date.now() - other.time <= lifetime &&
+          other.url.split("?")[0] === item.url.split("?")[0])) continue;
+      const res = await fetch(OPENDM_URL + "/api/downloads/" + encodeURIComponent(id) + "/refresh", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({url: item.url, referrer: item.frame || page,
+          user_agent: navigator.userAgent, cookies}),
+      });
+      if (res.ok) recent.set(id, Date.now());
+      if (selection) return res.ok;
+    } finally {
+      refreshing.delete(id);
+    }
+  }
+  return false;
 }
 
 ext.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (details.tabId < 0) return;
     // Nouvelle page dans l'onglet : on oublie les flux de la page précédente.
-    if (details.type === "main_frame") {
-      wantedCache.at = 0;
-      detectedMediaByTab.delete(details.tabId);
-      mediaCandidatesByTab.delete(details.tabId);
-      return;
-    }
-    const lower = details.url.toLowerCase();
-    const path = lower.split("?")[0];
-    if (
-      lower.includes(".m3u8") ||
-      lower.includes(".mpd") ||
-      /\.(mp4|m4v|mkv|mov|m4a|mp3|aac|ogg|oga|opus|flac|wav|webm)$/.test(path)
-    ) {
-      rememberMedia(details.tabId, details.url, details);
-    }
+    if (details.type === "main_frame") forgetTab(details.tabId);
   },
   { urls: ["<all_urls>"] }
 );
@@ -159,24 +169,26 @@ ext.webRequest.onBeforeRequest.addListener(
 ext.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.tabId < 0) return;
+    if (![200, 206].includes(details.statusCode) || details.method === "HEAD") return;
     const ct = (
       (details.responseHeaders || []).find((h) => h.name.toLowerCase() === "content-type")
         ?.value || ""
     ).toLowerCase();
     const isManifest = ct.includes("mpegurl") || ct.includes("dash+xml");
     const isMediaType = /^(video|audio)\//.test(ct) && !ct.startsWith("video/mp2t");
-    if (isManifest || isMediaType || (details.type === "media" && !ct.startsWith("text/"))) {
-      rememberMedia(details.tabId, details.url, details);
+    const knownPath = /\.(m3u8|mpd|mp4|m4v|mkv|mov|m4a|mp3|aac|ogg|oga|opus|flac|wav|webm)$/i.test(details.url.split("?")[0]);
+    const binary = !ct || ct.startsWith("application/octet-stream");
+    const playlist = knownPath && ct.startsWith("text/plain") && /\.(m3u8|mpd)(\?|$)/i.test(details.url);
+    if (isManifest || isMediaType || playlist || (binary && (knownPath || details.type === "media"))) {
+      rememberMedia(details.tabId, details.url);
+      confirmMedia(details);
     }
   },
   { urls: ["<all_urls>"] },
   ["responseHeaders"]
 );
 
-ext.tabs.onRemoved.addListener((tabId) => {
-  detectedMediaByTab.delete(tabId);
-  mediaCandidatesByTab.delete(tabId);
-});
+ext.tabs.onRemoved.addListener(forgetTab);
 
 const DEFAULT_EXTENSIONS = [
   "3gp", "7z", "aac", "ace", "aif", "arj", "asf", "avi", "bin", "bz2",
@@ -237,6 +249,15 @@ ext.downloads.onCreated.addListener(async (item) => {
 });
 
 ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === "RENEW_CHOICES" || msg.type === "RENEW_SELECTED") {
+    if (sender.url !== ext.runtime.getURL("popup.html")) return false;
+    const state = confirmed.get(msg.tabId);
+    const action = msg.type === "RENEW_CHOICES"
+      ? choices(msg.tabId, state).then(groups => ({ok: true, groups}))
+      : renew(msg.tabId, state, msg).then(ok => ({ok}));
+    action.then(sendResponse).catch(() => sendResponse({ok: false}));
+    return true;
+  }
   if (msg.type === "MEDIA_CANDIDATE") {
     const tabId = sender?.tab?.id;
     const frameId = sender?.frameId ?? 0;
@@ -290,7 +311,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (title) filename = `${title}.${msg.target_container || "mp4"}`;
     }
     sendToOpenDm({
-      page_url: sender?.tab?.url,
+      page_url: sender?.tab?.url || msg.page_url,
       url: msg.url,
       filename,
       format_id: msg.format_id,
