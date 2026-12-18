@@ -1,4 +1,6 @@
 use crate::models::SegmentProgress;
+use crate::range_file::RangeFile;
+use sha2::{Digest, Sha256};
 use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
 use reqwest::header::{COOKIE, RANGE, REFERER, USER_AGENT};
@@ -6,7 +8,7 @@ use reqwest::Client;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use tokio::fs::{File, OpenOptions};
+use tokio::fs::File;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::{watch, Mutex, Semaphore};
 use tokio::time::{Duration, Instant};
@@ -102,10 +104,17 @@ pub(crate) async fn restore_progress(task: &mut crate::models::DownloadTask, pre
     if !task.supports_ranges || workers < 2 { return; }
     let Ok(identity) = tokio::fs::read_to_string(prefix.with_extension("validator")).await else { return };
     if identity.len() != 64 || !identity.bytes().all(|b| b.is_ascii_hexdigit()) { return; }
-    for spec in plan_segments(total, blocks, prefix) {
+    let specs = plan_segments(total, blocks, prefix);
+    let shared = RangeFile::new(prefix);
+    let counts = shared.counts(total, &specs).await.ok();
+    for spec in specs {
         let len = spec.end - spec.start + 1;
-        let downloaded = tokio::fs::metadata(&spec.part_path).await
-            .map(|m| m.len()).ok().filter(|n| *n <= len).unwrap_or(0);
+        let downloaded = if let Some(ref counts) = counts {
+            counts[spec.index as usize]
+        } else {
+            tokio::fs::metadata(&spec.part_path).await
+                .map(|m| m.len()).ok().filter(|n| *n <= len).unwrap_or(0)
+        };
         task.downloaded_bytes += downloaded;
         task.segment_progress.push(SegmentProgress {
             index: spec.index + 1, start: spec.start, end: spec.end, downloaded,
@@ -208,23 +217,13 @@ where
     let specs = plan_segments(total, blocks, temp_prefix);
     let stamp = temp_prefix.with_extension("validator");
     let identity = headers.validator.as_ref().map(|value| {
-        use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(format!("{url}\n{value}\n{total}\n{blocks}")))
     });
-    let previous = tokio::fs::read_to_string(&stamp).await.ok();
-    if identity.is_none() || previous != identity {
-        for spec in &specs {
-            match tokio::fs::remove_file(&spec.part_path).await {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
-        tokio::fs::write(&stamp, identity.as_deref().unwrap_or("")).await?;
-    }
+    let shared = RangeFile::new(temp_prefix);
+    shared.prepare(&stamp, identity.as_deref(), total, &specs).await?;
     let slots = Arc::new(Semaphore::new(workers as usize));
     let target = Arc::new(AtomicU8::new(workers));
     let fallback = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let part_paths: Vec<PathBuf> = specs.iter().map(|s| s.part_path.clone()).collect();
     let downloaded_counter = Arc::new(AtomicU64::new(0));
 
     let seg_counters: Vec<Arc<AtomicU64>> = specs
@@ -236,21 +235,10 @@ where
         .map(|_| Arc::new(AtomicU8::new(STATUS_CONNECTING)))
         .collect();
 
-    // Pre-account for existing partial bytes (for resume)
-    for (idx, spec) in specs.iter().enumerate() {
-        if let Ok(meta) = tokio::fs::metadata(&spec.part_path).await {
-            let expected_max = spec.end - spec.start + 1;
-            if meta.len() > expected_max {
-                remove_if_present(&spec.part_path).await?;
-                continue;
-            }
-            let existing = meta.len();
-            downloaded_counter.fetch_add(existing, Ordering::Relaxed);
-            seg_counters[idx].store(existing, Ordering::Relaxed);
-            if existing >= expected_max {
-                seg_statuses[idx].store(STATUS_DONE, Ordering::Relaxed);
-            }
-        }
+    // The logical file length includes holes and is never used as progress.
+    for (idx, count) in shared.counts(total, &specs).await?.into_iter().enumerate() {
+        downloaded_counter.fetch_add(count, Ordering::Relaxed);
+        seg_counters[idx].store(count, Ordering::Relaxed);
     }
 
     let mut handles = Vec::with_capacity(specs.len());
@@ -263,6 +251,7 @@ where
         let hdrs = headers.clone();
         let mut rx = cancel_rx.clone();
 
+        let shared = shared.clone();
         let slots = slots.clone();
         let target = target.clone();
         let fallback = fallback.clone();
@@ -278,7 +267,7 @@ where
                     return Ok(SegmentResult::RangeIgnored);
                 }
                 let result = download_segment(
-                    &client, &url, &spec, total, counter.clone(), seg_counter.clone(),
+                    &client, &url, &spec, &shared, total, counter.clone(), seg_counter.clone(),
                     seg_status.clone(), &budget, hdrs.clone(), &mut rx,
                 ).await;
                 let mut delay = Duration::from_millis(350 << attempt);
@@ -301,7 +290,7 @@ where
                     ) => {
                         drop(permit);
                         if hdrs.validator.is_none() && seg_counter.load(Ordering::Relaxed) != 0 {
-                            tokio::fs::remove_file(&spec.part_path).await?;
+                            shared.save(spec.index, 0, &Sha256::new()).await?;
                             counter.fetch_sub(seg_counter.swap(0, Ordering::Relaxed), Ordering::Relaxed);
                         }
                     }
@@ -364,15 +353,13 @@ where
         if *cancel_rx.borrow() {
             return Err(anyhow!("Téléchargement mis en pause ou annulé"));
         }
-        let result = single(on_progress).await?;
-        let _ = tokio::fs::remove_file(&stamp).await;
-        for path in part_paths {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-        return Ok(result);
+        remove_if_present(&stamp).await?;
+        shared.clear().await?;
+        return single(on_progress).await;
     }
 
-    Ok(part_paths)
+    shared.writer(0).await?.sync_all().await?;
+    Ok(vec![shared.data])
 }
 
 fn apply_headers(
@@ -402,6 +389,7 @@ async fn download_segment(
     client: &Client,
     url: &str,
     spec: &SegmentSpec,
+    shared: &RangeFile,
     total: u64,
     counter: Arc<AtomicU64>,
     seg_counter: Arc<AtomicU64>,
@@ -410,15 +398,18 @@ async fn download_segment(
     headers: RequestHeaders,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<SegmentResult> {
-    let existing = tokio::fs::metadata(&spec.part_path)
-        .await
-        .map(|m| m.len())
-        .unwrap_or(0);
-
     let segment_len = spec.end - spec.start + 1;
-    if existing > segment_len {
-        return Err(anyhow!("Segment temporaire trop grand : {}", spec.index));
-    }
+    let mut existing = seg_counter.load(Ordering::Relaxed);
+    let mut hash = match shared.resume_hash(spec, existing).await? {
+        Some(hash) => hash,
+        None => {
+            // A torn checkpoint or damaged data invalidates just this block.
+            shared.save(spec.index, 0, &Sha256::new()).await?;
+            counter.fetch_sub(seg_counter.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+            existing = 0;
+            Sha256::new()
+        }
+    };
     if existing == segment_len {
         seg_status.store(STATUS_DONE, Ordering::Relaxed);
         return Ok(SegmentResult::Done);
@@ -449,6 +440,14 @@ async fn download_segment(
     if resp.status() == reqwest::StatusCode::OK {
         return Ok(SegmentResult::RangeIgnored);
     }
+    // Some servers ignore If-Range yet still return 206 for a different version.
+    if let Some(expected) = &headers.validator {
+        let field = if expected.starts_with('"') { reqwest::header::ETAG }
+            else { reqwest::header::LAST_MODIFIED };
+        if resp.headers().get(field).is_some_and(|v| v.as_bytes() != expected.as_bytes()) {
+            return Ok(SegmentResult::RangeIgnored);
+        }
+    }
     let range = resp.headers().get(reqwest::header::CONTENT_RANGE)
         .and_then(|h| h.to_str().ok()).unwrap_or("");
     let expected = format!("bytes {range_start}-{}/{total}", spec.end);
@@ -457,11 +456,8 @@ async fn download_segment(
     }
     let mut remaining = segment_len - existing;
     seg_status.store(STATUS_RECEIVING, Ordering::Relaxed);
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&spec.part_path)
-        .await?;
+    let file = shared.writer(range_start).await?;
+    let mut checkpoint = if existing == 0 { 512 * 1024 } else { existing + 4 * 1024 * 1024 };
     let mut file = BufWriter::with_capacity(256 * 1024, file);
 
     let mut stream = resp.bytes_stream();
@@ -470,6 +466,7 @@ async fn download_segment(
             changed = cancel_rx.changed() => {
                 if changed.is_err() || *cancel_rx.borrow() {
                     file.flush().await?;
+                    shared.save(spec.index, segment_len - remaining, &hash).await?;
                     return Err(anyhow!("Téléchargement mis en pause ou annulé"));
                 }
             }
@@ -480,11 +477,26 @@ async fn download_segment(
                         remaining = remaining.checked_sub(len)
                             .ok_or_else(|| anyhow!("Segment {} trop long", spec.index))?;
                         file.write_all(&bytes).await?;
+                        hash.update(&bytes);
+                        let received = segment_len - remaining;
+                        if remaining != 0 && headers.validator.is_some() && received >= checkpoint {
+                            file.flush().await?;
+                            shared.save(spec.index, received, &hash).await?;
+                            checkpoint = received + 4 * 1024 * 1024;
+                        }
                         counter.fetch_add(len, Ordering::Relaxed);
                         seg_counter.fetch_add(len, Ordering::Relaxed);
-                        budget.pace(len, cancel_rx).await?;
+                        if let Err(e) = budget.pace(len, cancel_rx).await {
+                            file.flush().await?;
+                            shared.save(spec.index, received, &hash).await?;
+                            return Err(e);
+                        }
                     }
-                    Some(Err(e)) => { file.flush().await?; return Err(e.without_url().into()); },
+                    Some(Err(e)) => {
+                        file.flush().await?;
+                        shared.save(spec.index, segment_len - remaining, &hash).await?;
+                        return Err(e.without_url().into());
+                    },
                     None => break,
                 }
             }
@@ -492,6 +504,7 @@ async fn download_segment(
     }
 
     file.flush().await?;
+    shared.save(spec.index, segment_len - remaining, &hash).await?;
     if remaining != 0 {
         return Err(anyhow!("Segment {} incomplet : {remaining} octets manquants", spec.index));
     }

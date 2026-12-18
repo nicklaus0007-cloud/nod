@@ -6,6 +6,7 @@ pub mod history;
 pub mod models;
 pub mod muxer;
 pub mod postprocess;
+mod range_file;
 pub mod streaming;
 pub mod tools;
 
@@ -89,7 +90,7 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.2.1 (New Open Download)")
+            .user_agent("NOD/0.3.0 (New Open Download)")
             .build()?;
 
         let semaphore = Arc::new(Semaphore::new(cfg.max_concurrent_downloads.clamp(1, 16)));
@@ -404,6 +405,8 @@ impl OpenDmEngine {
                         }
                         let _ = postprocess::finalize_download(&part_paths, &output_path).await;
                         let _ = tokio::fs::remove_file(temp_prefix.with_extension("validator")).await;
+                        let _ = tokio::fs::remove_file(temp_prefix.with_extension("map")).await;
+                        let _ = tokio::fs::remove_file(temp_prefix.with_extension("ranges")).await;
                     }
                     Err(e) => {
                         if self.is_paused_or_canceled(id).await {

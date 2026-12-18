@@ -52,6 +52,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if crash and version == 2:
             data = payload[::-1]
         self.send_response(206 if requested else 200)
+        if self.path == "/ranges-stale.bin":
+            self.send_header("ETag", '"new"' if body else '"old"')
+            if requested:
+                data = payload[::-1]
         if crash:
             self.send_header("ETag", f'"v{version}"')
         if ranges:
@@ -129,23 +133,41 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         else:
             raise TimeoutError("Démarrage du pont local")
         if "--crash" in sys.argv:
-            for change in (False, True):
+            for scenario in ("stable", "corrupt", "changed"):
+                change = scenario == "changed"
                 gate.clear()
                 sent_after_restart.clear()
-                name = f"ranges-crash-{change}.bin"
+                name = f"ranges-crash-{scenario}.bin"
                 task = api("downloads", url=url+name, filename=name, segments=2)
                 key = task["id"]
                 dest = pathlib.Path(task["output_path"])
                 parts = store / "parts"
+                shared = parts / (key + ".ranges")
+                checkpoints = parts / (key + ".map")
+                def counts():
+                    raw = checkpoints.read_bytes() if checkpoints.exists() else b""
+                    return [int.from_bytes(raw[i:i+8], "little") for i in range(0, len(raw), 40)]
                 for _ in range(250):
-                    if sum(f.stat().st_size for f in parts.glob(key + ".*.part*")) >= 1048576:
+                    if sum(counts()) >= 1048576:
                         break
                     time.sleep(0.1)
                 else:
                     raise TimeoutError("No durable segments")
                 app.kill()
                 app.wait(timeout=15)
-                saved = sum(f.stat().st_size for f in parts.glob(key + ".*.part*"))
+                saved = sum(counts())
+                assert checkpoints.stat().st_size == 8 * 40
+                assert not list(parts.glob(key + ".*.part*"))
+                assert shared.stat().st_size == len(payload)
+                file_id = shared.stat().st_ino
+                damaged = 0
+                if scenario == "corrupt":
+                    index = next(i for i, n in enumerate(counts()) if n)
+                    damaged = counts()[index]
+                    offset = index * 1048576
+                    with shared.open("r+b") as output:
+                        output.seek(offset)
+                        output.write(bytes([payload[offset] ^ 255]))
                 assert not dest.exists() and 1048576 <= saved <= 1572864, saved
                 if change:
                     version = 2
@@ -167,10 +189,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 assert done["stage"] == "completed" and dest.read_bytes() == expected
                 assert done["sha256"] == hashlib.sha256(expected).hexdigest()
                 transferred = sum(b-a+1 for a,b,_ in sent_after_restart)
-                assert transferred == len(payload) - (0 if change else saved), sent_after_restart
+                assert transferred == len(payload) - (0 if change else saved - damaged), sent_after_restart
+                if not change:
+                    assert file_id == dest.stat().st_ino and file_id, "Expected same-volume publication"
+                assert not shared.exists() and not checkpoints.exists()
                 assert all(tag == f'"v{version}"' for _,_,tag in sent_after_restart)
                 assert not list(root.glob(".nod-*.partial"))
-                print("Crash recovery", saved, "saved,", transferred, "requested, changed:", change, flush=True)
+                print("Crash recovery", scenario, "damaged", damaged, saved, "saved,", transferred, "requested, changed:", change, flush=True)
             sys.exit(0)
         if "--ranges" in sys.argv:
             for path, headers in [
@@ -192,7 +217,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             assert "cookies" not in synthetic
             assert all("cookies" not in t for t in api("downloads"))
             print("Local access and cookie checks OK", flush=True)
-            for mode in ("1", "8", "ignore", "adaptive") :
+            for mode in ("1", "8", "ignore", "adaptive", "stale"):
                 name = f"ranges-{mode}.bin"
                 start = time.monotonic()
                 key = api("downloads", url=url + name, filename=name, segments={"1": 1, "adaptive": 2}.get(mode, 8))["id"]

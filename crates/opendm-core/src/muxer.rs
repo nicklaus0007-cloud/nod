@@ -42,9 +42,12 @@ pub async fn stage_parts(parts: &[PathBuf], stage: &Path) -> Result<String> {
         tokio::fs::create_dir_all(parent).await?;
     }
     if let [only] = parts {
-        if tokio::fs::hard_link(only, stage).await.is_ok() {
-            return crate::postprocess::compute_sha256(stage).await;
+        let linked = tokio::fs::hard_link(only, stage).await.is_ok();
+        if only.extension().is_some_and(|ext| ext == "ranges") {
+            if !linked { assemble_parts(parts, stage).await?; }
+            return crate::range_file::verify(stage, only).await;
         }
+        if linked { return crate::postprocess::compute_sha256(stage).await; }
     }
     assemble_parts(parts, stage).await
 }
