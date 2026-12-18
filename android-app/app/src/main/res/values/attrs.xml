@@ -10,5 +10,6 @@
     <attr name="nodAccent" format="color" />    <!-- 10 % : la seule couleur d'action -->
     <attr name="nodOnAccent" format="color" />  <!-- texte et icônes posés sur l'accent -->
     <attr name="nodInfo" format="color" />      <!-- vitesse, réseau, annulation : rouge (Clair/Noir), vert IDM (Bleu) -->
+    <attr name="nodSignal" format="color" />   <!-- vitesse, réseau, annuler : rouge (Clair/Noir), vert IDM (Bleu) -->
     <attr name="nodFabIdle" format="color" />
 </resources>
