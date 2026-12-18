@@ -56,7 +56,7 @@ impl Default for OpenDmConfig {
     }
 }
 
-/// Stage 1: Initialisation OpenDM
+/// Stage 1: Initialisation NOD
 /// Ensures download and temp directories exist and probes external tools (yt-dlp, ffmpeg).
 pub async fn initialize_environment(config: &OpenDmConfig) -> Result<ToolStatus> {
     tokio::fs::create_dir_all(&config.download_dir).await?;

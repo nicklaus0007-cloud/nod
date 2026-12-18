@@ -114,12 +114,12 @@ mod tests {
         let out = dir.path().join("final.bin");
 
         tokio::fs::write(&p0, b"Hello ").await.unwrap();
-        tokio::fs::write(&p1, b"OpenDM!").await.unwrap();
+        tokio::fs::write(&p1, b"NOD!").await.unwrap();
 
         let sha = assemble_parts(&[p0, p1], &out).await.unwrap();
         assert_eq!(sha, crate::postprocess::compute_sha256(&out).await.unwrap());
         assert!(assemble_parts(&[], &out).await.is_err());
         let content = tokio::fs::read(&out).await.unwrap();
-        assert_eq!(content, b"Hello OpenDM!");
+        assert_eq!(content, b"Hello NOD!");
     }
 }

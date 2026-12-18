@@ -3,3 +3,7 @@ dist/
 target/
 src-tauri/target/
 src-tauri/gen/
+# Clés de signature : jamais dans le dépôt
+*.jks
+*.keystore
+*.p12

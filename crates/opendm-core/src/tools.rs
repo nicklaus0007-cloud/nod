@@ -17,7 +17,7 @@ use tokio::process::Command;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Outil externe géré par OpenDM.
+/// Outil externe géré par NOD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     YtDlp,
@@ -140,7 +140,7 @@ fn candidates(tool: Tool, configured: Option<&str>) -> Vec<PathBuf> {
         }
     }
 
-    // 2. À côté de l'exécutable OpenDM (mode portable).
+    // 2. À côté de l'exécutable NOD (mode portable).
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             out.push(dir.join(&file_name));

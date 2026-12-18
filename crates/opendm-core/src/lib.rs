@@ -39,7 +39,7 @@ pub struct OpenDmEngine {
 }
 
 impl OpenDmEngine {
-    /// Stage 1: Initialisation OpenDM (config, tools, SQLite history, queue, scheduler)
+    /// Stage 1: Initialisation NOD (config, tools, SQLite history, queue, scheduler)
     pub async fn new() -> Result<Self> {
         Self::new_with_dirs(None, None).await
     }
@@ -231,7 +231,7 @@ impl OpenDmEngine {
         self.tasks.read().await.get(&id).cloned()
     }
 
-    /// Starts (or schedules/queues) the 6-stage OpenDM download pipeline.
+    /// Starts (or schedules/queues) the 6-stage NOD download pipeline.
     pub async fn start_download(&self, req: StartDownloadRequest) -> Result<DownloadTask> {
         let cfg = self.config.read().await.clone();
         let probe = {

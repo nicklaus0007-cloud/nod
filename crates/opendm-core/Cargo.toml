@@ -2,7 +2,7 @@
 name = "opendm-core"
 version = "0.3.5"
 edition = "2021"
-description = "Core download, streaming, muxing, and web-interception engine for OpenDM"
+description = "Core download, streaming, muxing, and web-interception engine for NOD"
 
 [[bin]]
 name = "opendm-server"
