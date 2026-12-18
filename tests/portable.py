@@ -132,6 +132,42 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 time.sleep(1)
         else:
             raise TimeoutError("Démarrage du pont local")
+        if "--queue" in sys.argv:
+            from datetime import datetime, timedelta, timezone
+            def resize(limit):
+                cfg["max_concurrent_downloads"] = limit
+                request = urllib.request.Request(base+"config",json.dumps(cfg).encode(),
+                    {"Content-Type":"application/json","Authorization":"Bearer "+TOKEN},method="PUT")
+                with urllib.request.urlopen(request,timeout=10) as res:
+                    assert res.status == 200
+            def submit(name,**kwargs):
+                return api("downloads",url=url+name,filename=name,segments=1,**kwargs)["id"]
+            def stage(key):
+                return next(t for t in api("downloads") if t["id"] == key)["stage"]
+            first = submit("ranges-crash-block1.bin")
+            second = submit("ranges-crash-block2.bin")
+            for _ in range(100):
+                if all(stage(k)=="downloading_file" for k in (first,second)): break
+                time.sleep(0.05)
+            assert all(stage(k)=="downloading_file" for k in (first,second))
+            resize(1)
+            normal = submit("ranges-crash-normal.bin")
+            urgent = submit("ranges-crash-high.bin",priority=True)
+            time.sleep(0.4)
+            assert stage(normal) == stage(urgent) == "queued"
+            resize(3)
+            for _ in range(60):
+                if stage(urgent)=="downloading_file": break
+                time.sleep(0.1)
+            assert stage(normal)=="queued" and stage(urgent)=="downloading_file"
+            gate.set()
+            for k in (first,second,normal,urgent):
+                assert wait_end(k)["stage"]=="completed"
+            scheduled = submit("ok.txt",scheduled_at=(datetime.now(timezone.utc)+timedelta(seconds=3)).isoformat())
+            assert stage(scheduled)=="scheduled"
+            assert wait_end(scheduled)["stage"]=="completed"
+            print("Queue resize, priority and schedule OK",flush=True)
+            sys.exit(0)
         if "--crash" in sys.argv:
             for scenario in ("stable", "corrupt", "changed"):
                 change = scenario == "changed"

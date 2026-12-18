@@ -105,6 +105,7 @@ mod tests {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let task = DownloadTask {
+            priority: false,
             id,
             url: "https://example.com/file.zip".into(),
             filename: "file.zip".into(),

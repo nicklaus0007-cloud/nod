@@ -45,7 +45,7 @@ pub async fn probe_stream_with(
             crate::tools::resolve(crate::tools::Tool::YtDlp, config.yt_dlp_path.as_deref()).await;
 
         let mut cmd = crate::tools::command(&yt_dlp_path);
-        cmd.args(["-J", "--no-playlist", "--no-warnings"]);
+        cmd.args(["--ignore-config", "-J", "--no-playlist", "--no-warnings"]);
         if let Some(r) = referer.filter(|r| !r.is_empty()) {
             cmd.args(["--referer", r]);
         }
@@ -53,7 +53,7 @@ pub async fn probe_stream_with(
             cmd.args(["--user-agent", ua]);
         }
         let output = cmd
-            .arg(url)
+            .arg("--").arg(url)
             .output()
             .await
             .map_err(|e| anyhow!("Impossible de lancer yt-dlp ({}): {e}", yt_dlp_path.display()))?;
@@ -635,12 +635,17 @@ impl YtDlpJob<'_> {
         let mut cmd = crate::tools::command(self.bin);
         // Sortie forcée en UTF-8 (sinon : page de code de la console Windows).
         cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
-        cmd.args(["--newline", "--no-playlist", "--encoding", "utf-8"]);
+        cmd.kill_on_drop(true);
+        cmd.args(["--ignore-config", "--newline", "--no-playlist", "--encoding", "utf-8",
+                  "--continue", "--part", "--fragment-retries", "5", "--retries", "4"]);
         // HLS / DASH : plusieurs morceaux en parallèle au lieu d'un par un.
         cmd.args(["--concurrent-fragments", "16", "--abort-on-unavailable-fragments"]);
         let container = self.target_container.unwrap_or("").to_ascii_lowercase();
         let staged = matches!(container.as_str(), "mp4" | "webm" | "mkv" | "ts");
-        let work = self.output_path.with_file_name(format!(".opendm-{}", self.task_id));
+        // Never feed fragments from a previous URL or rendition to a new download.
+        use sha2::{Digest, Sha256};
+        let identity = format!("{:x}", Sha256::digest(format!("{}\n{}\n{}", self.url, self.fmt, container)));
+        let work = self.output_path.with_file_name(format!(".opendm-{}-{}", self.task_id, &identity[..24]));
         let template = if staged {
             std::fs::create_dir_all(&work).map_err(|e| RunError::Other(e.into()))?;
             let base = work.to_string_lossy().replace('%', "%%");
@@ -680,7 +685,7 @@ impl YtDlpJob<'_> {
                 _ => {}
             }
         }
-        cmd.arg(self.url)
+        cmd.arg("--").arg(self.url)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -764,7 +769,10 @@ impl YtDlpJob<'_> {
                 if self.output_path.exists() {
                     return Err(RunError::Other(anyhow!("Le fichier de destination existe déjà")));
                 }
-                tokio::fs::rename(&ready, self.output_path).await.map_err(|e| RunError::Other(e.into()))?;
+                if *cancel_rx.borrow() { return Err(RunError::Canceled); }
+                let temp = tempfile::TempPath::try_from_path(ready)
+                    .map_err(|e| RunError::Other(e.into()))?;
+                temp.persist_noclobber(self.output_path).map_err(|e| RunError::Other(e.error.into()))?;
                 if container == "ts" {
                     let _ = tokio::fs::remove_file(work.join("video.source")).await;
                 }

@@ -13,6 +13,43 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::{watch, Mutex, Semaphore};
 use tokio::time::{Duration, Instant};
 
+// Only add connections after a full wave of successful transfers. After
+// throttling, observe two clean waves before probing one extra slot again.
+struct Window {
+    limit: u8,
+    active: u8,
+    successes: u16,
+    recovering: bool,
+    retry_at: Instant,
+}
+
+impl Window {
+    fn new(limit: u8, blocks: u8) -> Self {
+        Self { limit, active: if blocks > limit { limit.min(8) } else { limit },
+               successes: 0, recovering: false, retry_at: Instant::now() }
+    }
+
+    fn busy(&mut self, delay: Duration) -> bool {
+        self.retry_at = self.retry_at.max(Instant::now() + delay);
+        self.successes = 0;
+        self.recovering = true;
+        if self.active <= 1 { return false; }
+        self.active -= 1;
+        true
+    }
+
+    fn success(&mut self) -> usize {
+        if self.active == self.limit || Instant::now() < self.retry_at { return 0; }
+        self.successes += 1;
+        let threshold = u16::from(self.active) * if self.recovering { 2 } else { 1 };
+        if self.successes < threshold { return 0; }
+        self.successes = 0;
+        let increase = if self.recovering { 1 } else { self.active }.min(self.limit - self.active);
+        self.active += increase;
+        increase as usize
+    }
+}
+
 /// One fair pacing clock shared by the direct HTTP downloads of an engine.
 pub struct HttpBudget {
     kbps: AtomicU64,
@@ -221,8 +258,9 @@ where
     });
     let shared = RangeFile::new(temp_prefix);
     shared.prepare(&stamp, identity.as_deref(), total, &specs).await?;
-    let slots = Arc::new(Semaphore::new(workers as usize));
-    let target = Arc::new(AtomicU8::new(workers));
+    let window = Window::new(workers, blocks);
+    let slots = Arc::new(Semaphore::new(window.active as usize));
+    let target = Arc::new(Mutex::new(window));
     let fallback = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let downloaded_counter = Arc::new(AtomicU64::new(0));
 
@@ -266,12 +304,28 @@ where
                 if fallback.load(Ordering::Relaxed) {
                     return Ok(SegmentResult::RangeIgnored);
                 }
+                loop {
+                    let until = target.lock().await.retry_at;
+                    if Instant::now() >= until { break; }
+                    tokio::select! {
+                        _ = rx.changed() => return Err(anyhow!("Téléchargement interrompu")),
+                        _ = tokio::time::sleep_until(until) => {}
+                    }
+                }
+                let before = seg_counter.load(Ordering::Relaxed);
                 let result = download_segment(
                     &client, &url, &spec, &shared, total, counter.clone(), seg_counter.clone(),
                     seg_status.clone(), &budget, hdrs.clone(), &mut rx,
                 ).await;
                 let mut delay = Duration::from_millis(350 << attempt);
                 match result {
+                    Ok(SegmentResult::Done) => {
+                        if seg_counter.load(Ordering::Relaxed) > before {
+                            let extra = target.lock().await.success();
+                            if extra != 0 { slots.add_permits(extra); }
+                        }
+                        return Ok(SegmentResult::Done);
+                    }
                     Ok(SegmentResult::RangeIgnored) => {
                         fallback.store(true, Ordering::Relaxed);
                         return Ok(SegmentResult::RangeIgnored);
@@ -280,8 +334,7 @@ where
                         if attempt == 3 || wait > 30 { return Err(http_status_error(status)); }
                         delay = delay.max(Duration::from_secs(wait));
                         // Retire one slot on pressure. Never retire the last worker.
-                        if target.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
-                            |n| if n > 1 { Some(n - 1) } else { None }).is_ok() {
+                        if target.lock().await.busy(delay) {
                             permit.forget();
                         } else { drop(permit); }
                     }
@@ -608,6 +661,21 @@ mod tests {
         server.abort();
         assert_eq!(paths.len(), 1);
         assert_eq!(tokio::fs::read(&paths[0]).await.unwrap(), vec![42u8; 2097152]);
+    }
+
+    #[test]
+    fn connection_window_probes_and_recovers_without_exceeding_limit() {
+        let mut w = Window::new(12, 48);
+        assert_eq!(w.active, 8);
+        assert_eq!((0..8).map(|_| w.success()).sum::<usize>(), 4);
+        assert_eq!(w.active, 12);
+        assert!(w.busy(Duration::ZERO));
+        assert_eq!((0..21).map(|_| w.success()).sum::<usize>(), 0);
+        assert_eq!(w.success(), 1);
+        assert_eq!(w.active, 12);
+        for _ in 0..20 { w.busy(Duration::from_secs(2)); }
+        assert_eq!(w.active, 1);
+        assert_eq!(w.success(), 0);
     }
 
     #[test]

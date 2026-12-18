@@ -588,3 +588,26 @@ table.dl-table tbody tr:hover td {
 @media (prefers-reduced-motion: reduce) {
   .btn, .cat-item { transition: none; }
 }
+
+.queue-tools, .queue-search, .priority-line { display:flex; align-items:center; gap:8px; }
+.queue-tools {
+  padding:10px 14px; background:var(--bg-panel); border-bottom:1px solid var(--border);
+  flex-wrap:wrap; color:var(--text-muted);
+}
+.queue-search, .queue-tools select {
+  font:inherit; font-size:13px; background:var(--bg); color:var(--text);
+  height:34px; border:1px solid var(--border); border-radius:7px; padding:0 10px;
+}
+.queue-search { flex:1 1 175px; min-width:140px; color:var(--text-muted); }
+.queue-search input { background:none; border:0; color:var(--text); font:inherit; min-width:0; flex:1; outline:none; }
+.queue-search input::placeholder { color:var(--text-muted); }
+.queue-search:focus-within, .queue-tools :focus-visible:not(input) { outline:2px solid var(--accent); outline-offset:1px; }
+.queue-count { font-size:12px; font-variant-numeric:tabular-nums; margin:0 5px; }
+.queue-tools button[aria-pressed=true], .priority-mark { color:var(--accent); background:var(--rail-active); }
+.queue-tools button:disabled { opacity:.4; cursor:default; }
+.priority-mark { display:inline-flex; vertical-align:middle; margin-right:6px; border-radius:4px; padding:2px; }
+.priority-line { font-size:13px; color:var(--text); cursor:pointer; }
+.priority-line input { accent-color:var(--accent); }
+.compact-list table.dl-table td { padding:4px 10px; }
+.compact-list .filename-sub { display:none; }
+.modal:has(.priority-line) { max-height:92vh; overflow-y:auto; }

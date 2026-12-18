@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  Search, ArrowUp, ListFilter,
   Plus,
   Pause,
   Play,
@@ -229,15 +230,39 @@ export function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const filtered =
-    category === "all"
-      ? tasks
-      : tasks.filter((t) => t.category === category);
-
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const [compact, setCompact] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [queueError, setQueueError] = useState("");
+  const hidden = new Set(privateIds);
+  const visible = tasks.filter(t => !hidden.has(t.id));
+  const needle = query.trim().toLocaleLowerCase();
+  const running = (t: DownloadTask) => ["queued","downloading_file","processing_stream"].includes(t.stage);
+  const filtered = visible.filter(t =>
+    (category === "all" || category === t.category) &&
+    (status === "all" || (status === "active" ? running(t) : status === "priority" ? t.priority : t.stage === status)) &&
+    (!needle || t.filename.toLocaleLowerCase().includes(needle))
+  );
   const countFor = (cat: FileCategory) =>
-    cat === "all"
-      ? tasks.length
-      : tasks.filter((t) => t.category === cat).length;
+    cat === "all" ? visible.length : visible.filter(t => t.category === cat).length;
+
+  async function changeVisible(pause: boolean) {
+    const targets = filtered.filter(t => pause ? running(t) : t.stage === "paused");
+    setWorking(true);
+    setQueueError("");
+    let failed = 0;
+    try {
+      for (const t of targets) {
+        try {
+          if (pause) await api.pauseDownload(t.id);
+          else await api.resumeDownload(t.id);
+        } catch { failed++; }
+      }
+      if (failed) setQueueError("Actions non appliquées sur " + failed + " fichier(s). Vérifiez leur état.");
+      await refresh();
+    } finally { setWorking(false); }
+  }
 
   return (
     <div className="app-shell">
@@ -380,8 +405,34 @@ export function App() {
           ))}
         </aside>
 
-        <main className="main-content">
-          {filtered.length === 0 ? (
+        <main className={compact ? "main-content compact-list" : "main-content"}>
+          {(visible.length > 0 || query || status !== "all") && (
+            <div className="queue-tools">
+              <label className="queue-search"><Search size={16} />
+                <input type="search" aria-label="Rechercher un fichier" placeholder="Rechercher un fichier"
+                  value={query} onChange={e => setQuery(e.target.value)} />
+              </label>
+              <select aria-label="Filtrer les téléchargements" value={status} onChange={e => setStatus(e.target.value)}>
+                <option value="all">Tous les états</option><option value="active">En cours et en attente</option>
+                <option value="queued">En attente</option><option value="scheduled">Planifiés</option>
+                <option value="paused">En pause</option><option value="failed">Échecs</option>
+                <option value="completed">Terminés</option><option value="priority">Prioritaires</option>
+              </select>
+              <span className="queue-count">{filtered.length} / {visible.length}</span>
+              <button className="btn btn-icon" title="Mettre en pause les transferts visibles" disabled={working || !filtered.some(running)}
+                onClick={() => changeVisible(true)}><Pause size={15}/></button>
+              <button className="btn btn-icon" title="Reprendre les fichiers visibles en pause" disabled={working || !filtered.some(t => t.stage === "paused")}
+                onClick={() => changeVisible(false)}><Play size={15}/></button>
+              <button className="btn btn-icon" title="Liste compacte" aria-pressed={compact}
+                onClick={() => setCompact(!compact)}><ListFilter size={15}/></button>
+            </div>
+          )}
+          {queueError && <div role="alert" className="error-box">{queueError}</div>}
+          {filtered.length === 0 && (query || status !== "all") ? (
+            <div className="empty-state"><h1>Aucun résultat</h1>
+              <button className="btn" onClick={() => {setQuery(""); setStatus("all");setCategory("all");}}>Tout afficher</button>
+            </div>
+          ) : filtered.length === 0 ? (
             <div className="empty-state">
               <img src="/nod.png" className="empty-logo" alt="" />
               <h1>{category === "all" ? "Prêt à télécharger" : "Aucun fichier dans cette catégorie"}</h1>
@@ -437,10 +488,13 @@ export function App() {
                     >
                       <td className="filename-cell">
                         <div className="filename-main" title={t.filename}>
+                          {t.priority && <span title="Prioritaire" className="priority-mark"><ArrowUp size={13}/></span>}
                           {t.filename}
                         </div>
-                        <div className="filename-sub" title={t.url}>
-                          {t.error ? t.error : t.url}
+                        <div className="filename-sub" title={t.url.split("?")[0]}>
+                          {t.stage === "scheduled" && t.scheduled_at
+                            ? "Départ le " + new Date(t.scheduled_at).toLocaleString("fr-FR")
+                            : t.error || t.url.split("?")[0]}
                         </div>
                       </td>
                       <td>{formatBytes(t.total_bytes ?? t.downloaded_bytes)}</td>

@@ -7,6 +7,7 @@ pub mod models;
 pub mod muxer;
 pub mod postprocess;
 mod range_file;
+mod queue;
 pub mod streaming;
 pub mod tools;
 
@@ -21,7 +22,7 @@ use reqwest::Client;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{watch, RwLock, Semaphore};
+use tokio::sync::{watch, RwLock};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -34,7 +35,7 @@ pub struct OpenDmEngine {
     pub pending_intercepts: Arc<RwLock<VecDeque<PendingIntercept>>>,
     pub history: HistoryStore,
     http_budget: Arc<downloader::HttpBudget>,
-    pub queue_semaphore: Arc<RwLock<Arc<Semaphore>>>,
+    queue: Arc<queue::Queue>,
 }
 
 impl OpenDmEngine {
@@ -90,10 +91,10 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.3.0 (New Open Download)")
+            .user_agent("NOD/0.3.1 (New Open Download)")
             .build()?;
 
-        let semaphore = Arc::new(Semaphore::new(cfg.max_concurrent_downloads.clamp(1, 16)));
+        let queue = Arc::new(queue::Queue::new(cfg.max_concurrent_downloads));
 
         let engine = Self {
             client,
@@ -104,7 +105,7 @@ impl OpenDmEngine {
             cancel_tokens: Arc::new(RwLock::new(HashMap::new())),
             pending_intercepts: Arc::new(RwLock::new(VecDeque::new())),
             history,
-            queue_semaphore: Arc::new(RwLock::new(semaphore)),
+            queue,
         };
 
         engine.spawn_scheduler();
@@ -119,18 +120,30 @@ impl OpenDmEngine {
                 let now = Utc::now();
                 let due_ids: Vec<Uuid> = {
                     let tasks = engine.tasks.read().await;
-                    tasks
+                    let mut due: Vec<_> = tasks
                         .values()
                         .filter(|t| {
                             t.stage == DownloadStage::Scheduled
                                 && t.scheduled_at.map(|dt| now >= dt).unwrap_or(false)
                         })
-                        .map(|t| t.id)
-                        .collect()
+                        .collect();
+                    due.sort_by_key(|t| (!t.priority, t.scheduled_at, t.created_at));
+                    due.into_iter().map(|t| t.id).collect()
                 };
 
                 for id in due_ids {
-                    let _ = engine.resume_task(id).await;
+                    if let Err(e) = engine.resume_task(id).await {
+                        // A failed probe must not repeat every second indefinitely.
+                        if let Some(task) = engine.tasks.write().await.get_mut(&id) {
+                            if task.stage == DownloadStage::Scheduled {
+                                task.stage = DownloadStage::Failed;
+                                task.error = Some(e.to_string());
+                                task.scheduled_at = None;
+                                task.updated_at = Utc::now();
+                                let _ = engine.history.upsert(task);
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -144,10 +157,7 @@ impl OpenDmEngine {
         let tools = config::initialize_environment(&new_cfg).await?;
         config::save_config(&new_cfg).await?;
         self.http_budget.set(new_cfg.bandwidth_limit_kbps);
-        if self.config.read().await.max_concurrent_downloads != new_cfg.max_concurrent_downloads {
-            let new_sem = Arc::new(Semaphore::new(new_cfg.max_concurrent_downloads.clamp(1, 16)));
-            *self.queue_semaphore.write().await = new_sem;
-        }
+        self.queue.resize(new_cfg.max_concurrent_downloads);
         *self.config.write().await = new_cfg;
         *self.tool_status.write().await = tools.clone();
         Ok(tools)
@@ -237,7 +247,10 @@ impl OpenDmEngine {
         };
 
         let raw_filename = req.filename.unwrap_or_else(|| probe.filename.clone());
-        let filename = adjust_extension_if_needed(&raw_filename, req.target_container.as_deref());
+        let filename = detector::sanitize_filename(&adjust_extension_if_needed(&raw_filename, req.target_container.as_deref()));
+        if filename.trim_matches([' ', '.']).is_empty() {
+            return Err(anyhow!("Nom de fichier invalide"));
+        }
         let output_dir = req
             .output_dir
             .map(PathBuf::from)
@@ -274,6 +287,7 @@ impl OpenDmEngine {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let task = DownloadTask {
+            priority: req.priority,
             id,
             url: req.url.clone(),
             filename,
@@ -327,14 +341,8 @@ impl OpenDmEngine {
         output_path: PathBuf,
         mut cancel_rx: watch::Receiver<bool>,
     ) {
-        let sem = self.queue_semaphore.read().await.clone();
-        let permit = tokio::select! {
-            _ = cancel_rx.changed() => return,
-            result = sem.acquire_owned() => match result {
-                Ok(p) => p,
-                Err(_) => return,
-            },
-        };
+        let Some(task) = self.get_task(id).await else { return };
+        let Some(permit) = self.queue.enter(id, task.priority, &mut cancel_rx).await else { return };
 
         let canceled = *cancel_rx.borrow();
         if canceled || self.is_paused_or_canceled(id).await {

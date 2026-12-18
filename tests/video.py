@@ -60,7 +60,19 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         else:
             raise TimeoutError("Démarrage du pont local")
         from functools import partial
+        gate = threading.Event()
+        requested = []
         class Media(http.server.SimpleHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/mpegts") and self.path.endswith(".ts"):
+                    requested.append(self.path)
+                    if self.path in {f"/mpegts{i}.ts" for i in range(4,8)}:
+                        gate.wait(40)
+                try:
+                    super().do_GET()
+                except ConnectionError:
+                    pass
+
             def log_message(self, *args):
                 pass
         media = root / "input"
@@ -76,7 +88,34 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             for ext in ("mkv", "ts", "mp4"):
                 fmt = "best" if ext == "ts" else "bestvideo+bestaudio/best"
                 task = api("downloads", url=link, filename=kind+"."+ext, target_container=ext, format_id=fmt)
+                if kind == "mpegts" and ext == "mkv":
+                    key = task["id"]
+                    # Wait for the native HLS downloader to commit at least one fragment.
+                    for _ in range(250):
+                        try:
+                            if any(json.loads(p.read_bytes())["downloader"]["current_fragment"]["index"] >= 2
+                                   for p in root.rglob("*.ytdl")):
+                                break
+                        except (OSError, KeyError, ValueError):
+                            pass
+                        time.sleep(0.1)
+                    else:
+                        raise AssertionError(("No HLS checkpoint", requested, api("downloads")[0].get("error")))
+                    req = urllib.request.Request(base + f"downloads/{key}/pause", b"",
+                                                 {"Authorization":"Bearer "+TOKEN})
+                    with urllib.request.urlopen(req,timeout=10) as res:
+                        assert res.status == 204
+                    time.sleep(0.8)
+                    assert not pathlib.Path(task["output_path"]).exists()
+                    assert next(t for t in api("downloads") if t["id"] == key)["stage"] == "paused"
+                    requested.clear()
+                    gate.set()
+                    api(f"downloads/{key}/resume", restart=True)
                 done = wait_end(task["id"])
+                if kind == "mpegts" and ext == "mkv":
+                    assert "/mpegts0.ts" not in requested and "/mpegts1.ts" not in requested, requested
+                    assert any(f"/mpegts{i}.ts" in requested for i in range(4,8)), requested
+                    print("HLS resume OK", requested, flush=True)
                 assert done["stage"] == "completed", done["error"]
                 result = pathlib.Path(done["output_path"])
                 info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",

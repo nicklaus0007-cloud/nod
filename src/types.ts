@@ -59,6 +59,7 @@ export interface SegmentProgress {
 }
 
 export interface DownloadTask {
+  priority?: boolean;
   id: string;
   url: string;
   filename: string;
@@ -90,6 +91,7 @@ export interface DownloadTask {
 }
 
 export interface StartDownloadRequest {
+  priority?: boolean;
   url: string;
   filename?: string;
   output_dir?: string;

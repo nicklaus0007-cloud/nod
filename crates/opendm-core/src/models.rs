@@ -80,6 +80,8 @@ pub struct SegmentProgress {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadTask {
+    #[serde(default)]
+    pub priority: bool,
     pub id: Uuid,
     pub url: String,
     pub filename: String,
@@ -118,6 +120,8 @@ pub struct DownloadTask {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartDownloadRequest {
+    #[serde(default)]
+    pub priority: bool,
     pub url: String,
     pub filename: Option<String>,
     pub output_dir: Option<String>,

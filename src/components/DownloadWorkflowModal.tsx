@@ -77,6 +77,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
   );
   const [segments, setSegments] = useState(defaultSegments);
   const [downloadSubtitles, setDownloadSubtitles] = useState(false);
+  const [priority, setPriority] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [scheduledAt, setScheduledAt] = useState("");
   const [starting, setStarting] = useState(false);
@@ -162,8 +163,13 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
     setError(null);
     setStarting(true);
     try {
+      if (showSchedule && !(Date.parse(scheduledAt) > Date.now())) {
+        throw new Error("Choisissez une date de départ future.");
+      }
       const created = await api.startDownload({
         url: url.trim(),
+        priority,
+        page_url: initialIntercept?.page_url ?? undefined,
         filename: filename.trim() || undefined,
         output_dir: outputDir.trim() || undefined,
         segments,
@@ -385,13 +391,17 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
               Télécharger et intégrer les sous-titres (.srt / .vtt) si disponibles
             </label>
 
+            <label className="priority-line">
+              <input type="checkbox" checked={priority} onChange={e => setPriority(e.target.checked)} />
+              Prioritaire dans la file d’attente
+            </label>
             {showSchedule && (
               <div className="field">
                 <label>Planifier pour plus tard</label>
                 <input
                   className="input"
                   type="datetime-local"
-                  value={scheduledAt}
+                  required value={scheduledAt}
                   onChange={(e) => setScheduledAt(e.target.value)}
                 />
               </div>
