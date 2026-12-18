@@ -145,6 +145,8 @@ pub struct StartDownloadRequest {
 /// Nouveau lien fourni par l'extension pour un téléchargement dont le lien a expiré.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RefreshRequest {
+    #[serde(default)]
+    pub confirmed: bool,
     pub url: String,
     #[serde(default)]
     pub referrer: Option<String>,

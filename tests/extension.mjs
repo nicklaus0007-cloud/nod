@@ -49,6 +49,13 @@ const popup = (type, options = {}) => new Promise(resolve => {
     {url: browser.runtime.getURL("popup.html")}, resolve);
 });
 const path = page + ".m3u8";
+wanted = [{id:"episode",url:path,page_url:page,requires_choice:true}];
+media(path+"?token=rotated");
+await pause();
+assert.deepEqual(actions, []);
+assert.equal((await popup("RENEW_SELECTED",{id:"episode",url:path+"?token=rotated"})).ok,true);
+assert.deepEqual(actions.splice(0), [["refresh",path+"?token=rotated"]]);
+nav();
 const fresh = path + "?token=new";
 wanted = [{id:"test",url:path,page_url:page}];
 nav();

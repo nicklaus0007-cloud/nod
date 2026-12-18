@@ -119,7 +119,7 @@ async function choices(tabId, state) {
           link.pathname !== original.pathname) continue;
       items.push(item);
     }
-    if (items.length) groups.push({id: task.id, items, page});
+    if (items.length) groups.push({id: task.id, items, page, requiresChoice: Boolean(task.requires_choice)});
   }
   return groups;
 }
@@ -131,7 +131,7 @@ async function renew(tabId, state, selection) {
     if (selection && selection.id !== id) continue;
     const item = selection ? items.find(i => i.url === selection.url) : items[0];
     if (!item || refreshing.has(id) || recent.has(id)) continue;
-    if (!selection && (state.overflow || items.length !== 1 ||
+    if (!selection && (group.requiresChoice || state.overflow || items.length !== 1 ||
         groups.some(g => g !== group && g.items.includes(item)) ||
         [...new URL(item.url).searchParams.keys()].some(key => !authParam.test(key)))) continue;
     refreshing.add(id);
@@ -145,7 +145,7 @@ async function renew(tabId, state, selection) {
       const res = await fetch(OPENDM_URL + "/api/downloads/" + encodeURIComponent(id) + "/refresh", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({url: item.url, referrer: item.frame || page,
+        body: JSON.stringify({url: item.url, confirmed: Boolean(selection), referrer: item.frame || page,
           user_agent: navigator.userAgent, cookies}),
       });
       if (res.ok) recent.set(id, Date.now());

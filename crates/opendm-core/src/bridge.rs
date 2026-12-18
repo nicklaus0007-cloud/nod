@@ -194,10 +194,42 @@ async fn prompt_intercept(
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 
+// Only authentication fields may change without an explicit media choice.
+// Keep the original query private, including episode IDs and signed tokens.
+fn needs_choice(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else { return true };
+    let choice = url.query_pairs().any(|(name, _)| !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "token" | "access_token" | "expire" | "expires" | "signature" | "sig" |
+        "policy" | "key-pair-id" | "hdnts" | "hdnea" | "x-amz-algorithm" |
+        "x-amz-credential" | "x-amz-date" | "x-amz-expires" | "x-amz-security-token" |
+        "x-amz-signature" | "x-amz-signedheaders"
+    ));
+    choice || url.fragment().is_some()
+}
+
+fn same_media_path(old: &str, new: &str) -> bool {
+    let (Ok(a), Ok(b)) = (url::Url::parse(old), url::Url::parse(new)) else { return false };
+    matches!(b.scheme(), "http" | "https") && b.username().is_empty() && b.password().is_none()
+        && a.origin() == b.origin() && a.path() == b.path()
+}
+
+#[test]
+fn renewal_preserves_resource_and_requires_choice_for_episode() {
+    let old = "https://media.test/file.mp4?token=old";
+    assert!(!needs_choice(old));
+    assert!(needs_choice("https://media.test/file.mp4?episode=2&sig=old"));
+    assert!(same_media_path(old, "https://media.test/file.mp4?token=new"));
+    assert!(!same_media_path(old, "https://media.test/other.mp4"));
+    assert!(!same_media_path(old, "https://other.test/file.mp4"));
+    assert!(!same_media_path(old, "https://user@media.test/file.mp4"));
+}
+
 async fn refresh_wanted(
     State(engine): State<OpenDmEngine>,
 ) -> Json<Vec<serde_json::Value>> {
     Json(engine.refresh_wanted().await.into_iter().map(|t| serde_json::json!({
+        "requires_choice": needs_choice(&t.url),
         "id": t.id, "url": t.url.split('?').next(), "page_url": t.page_url, "referrer": t.referrer
     })).collect())
 }
@@ -205,8 +237,17 @@ async fn refresh_wanted(
 async fn refresh_download(
     State(engine): State<OpenDmEngine>,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Json(req): Json<crate::models::RefreshRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !controller(&headers) {
+        let task = engine.refresh_wanted().await.into_iter().find(|t| t.id == id)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Lien non attendu".to_owned()))?;
+        if !same_media_path(&task.url, &req.url) ||
+            (!req.confirmed && (needs_choice(&task.url) || needs_choice(&req.url))) {
+            return Err((StatusCode::CONFLICT, "Vérifiez la vidéo dans le menu NOD".to_owned()));
+        }
+    }
     engine
         .refresh_task(id, req)
         .await
