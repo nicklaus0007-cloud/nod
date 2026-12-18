@@ -13,6 +13,13 @@ use tauri::WindowEvent;
 use tauri::{Manager, State};
 use uuid::Uuid;
 
+struct BridgeState(std::sync::Arc<Mutex<String>>);
+
+#[tauri::command]
+fn bridge_status(state: State<'_, BridgeState>) -> String {
+    state.0.lock().unwrap().clone()
+}
+
 struct AppState {
     engine: OpenDmEngine,
     /// Captures du navigateur en attente d'affichage, par id de fenêtre « Info sur le fichier ».
@@ -546,9 +553,28 @@ pub fn run() {
             };
 
             let bridge_engine = engine.clone();
+            let status = std::sync::Arc::new(Mutex::new("Connexion au navigateur…".to_string()));
+            app.manage(BridgeState(status.clone()));
             runtime.spawn(async move {
                 let port = bridge_engine.get_config().await.bridge_port;
-                let _ = bridge::start_bridge_server(bridge_engine, port).await;
+                loop {
+                    let result = bridge::serve_with_ready(bridge_engine.clone(), port, || {
+                        *status.lock().unwrap() = if port == 45678 {
+                            format!("Navigateur prêt · port {port}")
+                        } else {
+                            format!("Port {port} actif · extension sur 45678")
+                        };
+                    }).await;
+                    let occupied = result.as_ref().err()
+                        .and_then(|e| e.downcast_ref::<std::io::Error>())
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse);
+                    *status.lock().unwrap() = if occupied {
+                        format!("Port {port} occupé. Quittez les autres NOD. Nouvel essai automatique.")
+                    } else {
+                        format!("Port {port} indisponible. Nouvel essai automatique.")
+                    };
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                }
             });
 
             let watch_engine = engine.clone();
@@ -725,6 +751,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bridge_status,
             show_monitor,
             get_tool_status,
             get_config,

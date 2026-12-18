@@ -14,7 +14,8 @@ async function init() {
   try {
     const res = await fetch(`${OPENDM_URL}/api/health`);
     if (res.ok) {
-      statusEl.textContent = "Connecté";
+      const health = await res.json();
+      statusEl.textContent = "NOD " + (health.version || "connecté");
       statusEl.className = "status ok";
       const cfgRes = await fetch(`${OPENDM_URL}/api/config`);
       if (cfgRes.ok) serverCfg = await cfgRes.json();
@@ -67,8 +68,40 @@ async function init() {
     window.close();
   });
 
+  const bypass = document.getElementById("bypass");
+  const until = (await ext.storage.local.get("bypassUntil")).bypassUntil || 0;
+  let expires = until;
+  function refreshBypass() {
+    const seconds = Math.ceil((expires - Date.now()) / 1000);
+    bypass.textContent = seconds > 0 ? "Réactiver l’interception (" + seconds + " s)" :
+      "Suspendre l’interception pendant 5 min";
+    bypass.disabled = !autoCheck.checked;
+  }
+  refreshBypass();
+  setInterval(refreshBypass, 1000);
+  autoCheck.addEventListener("change", refreshBypass);
+  bypass.onclick = async () => {
+    expires = expires > Date.now() ? 0 : Date.now() + 300000;
+    await ext.storage.local.set({bypassUntil: expires});
+    refreshBypass();
+  };
+
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.url) return;
+  if (!tab?.url || !/^https?:\/\//i.test(tab.url)) {
+    pageBtn.disabled = true;
+    return;
+  }
+  const host = new URL(tab.url).hostname;
+  const exclude = document.getElementById("excludeHost");
+  document.getElementById("hostRule").hidden = false;
+  document.getElementById("hostName").textContent = "Ne pas intercepter les fichiers de " + host;
+  exclude.checked = ((await ext.storage.local.get("excludedHosts")).excludedHosts || []).includes(host);
+  exclude.onchange = async () => {
+    const hosts = new Set((await ext.storage.local.get("excludedHosts")).excludedHosts || []);
+    if (exclude.checked) hosts.add(host);
+    else hosts.delete(host);
+    await ext.storage.local.set({excludedHosts: [...hosts]});
+  };
   async function send(url, button) {
     button.disabled = true;
     const result = await ext.runtime.sendMessage({type: "SEND_TO_OPENDM", url,

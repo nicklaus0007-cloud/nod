@@ -41,6 +41,8 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item src-tauri/target/release/NOD.exe ./NOD.exe
+          python tests/portable.py --port
+          if ($LASTEXITCODE) { exit 1 }
           python tests/portable.py --queue
           if ($LASTEXITCODE) { exit 1 }
           python tests/portable.py --crash

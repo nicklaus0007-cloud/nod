@@ -52,6 +52,8 @@
         border: 1px solid #334155;
         color: #e2e8f0;
       }
+      [hidden] { display:none !important; }
+      #hostName { overflow-wrap:anywhere; }
       label {
         display: flex;
         align-items: center;
@@ -112,6 +114,9 @@
       Intercepter automatiquement les téléchargements
     </label>
 
+    <label id="hostRule" hidden><input type="checkbox" id="excludeHost" />
+      <span id="hostName"></span></label>
+    <button id="bypass" class="secondary">Suspendre l’interception pendant 5 min</button>
     <div class="section-title">Position du bouton de téléchargement</div>
     <select id="overlayPosition">
       <option value="top-right">Coin haut droit du média (défaut)</option>

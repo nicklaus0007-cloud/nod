@@ -29,6 +29,7 @@ async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  async bridgeStatus(): Promise<string> { return invoke("bridge_status"); },
   async showMonitor(): Promise<void> { return invoke("show_monitor"); },
   async getToolStatus(): Promise<ToolStatus> {
     if (isTauri()) return invoke("get_tool_status");

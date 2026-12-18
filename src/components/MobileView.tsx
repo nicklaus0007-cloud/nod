@@ -84,7 +84,7 @@ export const MobileView: React.FC<Props> = ({
   });
   const [error, setError] = useState<string | null>(null);
 
-  const activeTasks = tasks.filter((t) => t.stage !== "completed");
+  const activeTasks = tasks.filter((t) => t.stage !== "completed" && !privateIds.includes(t.id));
   const completedTasks = tasks.filter(
     (t) => t.stage === "completed" && !privateIds.includes(t.id)
   );

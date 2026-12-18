@@ -130,6 +130,8 @@ export function App() {
       return [];
     }
   });
+  const privateRef = React.useRef(privateIds);
+  privateRef.current = privateIds;
   const togglePrivate = (id: string) => {
     setPrivateIds((prev) => {
       const next = prev.includes(id)
@@ -145,6 +147,14 @@ export function App() {
   const lastClipboardUrl = React.useRef<string>("");
   const [tools, setTools] = useState<ToolStatus | null>(null);
   const [config, setConfig] = useState<OpenDmConfig | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState("");
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const read = () => api.bridgeStatus().then(setBridgeStatus).catch(() => setBridgeStatus("État du navigateur inconnu"));
+    void read();
+    const timer = setInterval(read, 2000);
+    return () => clearInterval(timer);
+  }, []);
   const [backendOnline, setBackendOnline] = useState(true);
   const [theme, setTheme] = useState<"flux" | "nordic">(
     () => (localStorage.getItem("opendm-theme") as "flux" | "nordic") || "flux"
@@ -204,7 +214,8 @@ export function App() {
       setTasks(list);
       setBackendOnline(true);
 
-      const totalBps = list.reduce((acc, t) => acc + (t.speed_bps || 0), 0);
+      const hiddenIds = new Set(privateRef.current);
+      const totalBps = list.reduce((acc, t) => acc + (hiddenIds.has(t.id) ? 0 : t.speed_bps || 0), 0);
       setSpeedHistory((prev) => [...prev.slice(1), totalBps]);
 
       // Dans l'application de bureau, chaque capture ouvre sa propre fenêtre
@@ -596,9 +607,9 @@ export function App() {
       )}
 
       <footer className="statusbar">
-        <div>
+        <div title={bridgeStatus}>
           {backendOnline
-            ? `NOD connecté · ${config?.download_dir ?? "—"}`
+            ? `NOD 0.3.5 · ${bridgeStatus || "Moteur prêt"} · ${config?.download_dir ?? "—"}`
             : "NOD est hors ligne. Ouvrez l’application pour vous connecter."}
         </div>
         <div className="tool-pills">

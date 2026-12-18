@@ -83,7 +83,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
                 />
               </div>
               <div className="field" style={{ flex: 1 }}>
-                <label>Port Firefox (après redémarrage)</label>
+                <label>Port navigateur (après redémarrage)</label>
                 <input
                   className="input"
                   type="number"
@@ -97,7 +97,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
                 />
                 {cfg.bridge_port !== 45678 && (
                   <button type="button" className="btn" onClick={() => setCfg({...cfg, bridge_port: 45678})}>
-                    Rétablir le port attendu par Firefox (45678)
+                    Rétablir le port des extensions (45678)
                   </button>
                 )}
               </div>

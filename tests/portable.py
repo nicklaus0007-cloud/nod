@@ -122,8 +122,18 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                max_concurrent_downloads=2, bridge_port=port, overlay_position="top-right",
                overlay_remember_position=True, intercept_extensions=[])
     (store / "config.json").write_text(json.dumps(cfg))
+    blocker = None
+    if "--port" in sys.argv:
+        blocker = socket.socket()
+        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        blocker.bind(("127.0.0.1", port))
+        blocker.listen()
     app = subprocess.Popen([exe], cwd=root, env=dict(os.environ, NOD_CONTROL_TOKEN=TOKEN))
     try:
+        if blocker:
+            time.sleep(6)
+            assert app.poll() is None
+            blocker.close()
         for _ in range(45):
             try:
                 if api("config")["download_dir"] == str(root):
@@ -132,6 +142,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 time.sleep(1)
         else:
             raise TimeoutError("Démarrage du pont local")
+        if "--port" in sys.argv:
+            assert api("health")["status"] == "ok"
+            print("Bridge recovered after port collision", flush=True)
+            sys.exit(0)
         if "--queue" in sys.argv:
             from datetime import datetime, timedelta, timezone
             def resize(limit):

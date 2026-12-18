@@ -208,12 +208,19 @@ function matchesInterceptExtension(item, extensions) {
 
 // Intercept standard browser downloads and hand them to NOD
 ext.downloads.onCreated.addListener(async (item) => {
-  const { autoIntercept, interceptExtensions } = await ext.storage.local.get([
+  const { autoIntercept, interceptExtensions, excludedHosts = [], bypassUntil = 0 } = await ext.storage.local.get([
     "autoIntercept",
-    "interceptExtensions",
+    "interceptExtensions", "excludedHosts", "bypassUntil",
   ]);
-  if (!autoIntercept) return;
-  if (!item.url || !item.url.startsWith("http")) return;
+  if (!autoIntercept || bypassUntil > Date.now()) return;
+  // Match exact hosts, including the referring page when available.
+  for (const address of [item.url, item.finalUrl, item.referrer]) {
+    if (!address) continue;
+    try {
+      if (excludedHosts.includes(new URL(address).hostname)) return;
+    } catch { return; }
+  }
+  if (!/^https?:\/\//i.test(item.url || "")) return;
 
   const healthy = await isOpenDmOnline();
   if (!healthy) return;
@@ -237,7 +244,7 @@ ext.downloads.onCreated.addListener(async (item) => {
     try {
       await sendToOpenDm({
         url: item.url,
-        filename: item.filename || undefined,
+        filename: item.filename?.split(/[\\/]/).pop() || undefined,
         referrer: item.referrer || undefined,
         user_agent: navigator.userAgent,
       });

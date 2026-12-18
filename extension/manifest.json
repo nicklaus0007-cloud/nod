@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NOD — New Open Download",
-  "version": "0.3.9",
+  "version": "0.4.0",
   "description": "Téléchargez des fichiers, des vidéos et de la musique depuis Firefox avec NOD.",
   "browser_specific_settings": {
     "gecko": {

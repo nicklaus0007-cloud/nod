@@ -91,8 +91,13 @@ pub fn build_router(engine: OpenDmEngine) -> Router {
 }
 
 pub async fn start_bridge_server(engine: OpenDmEngine, port: u16) -> anyhow::Result<()> {
+    serve_with_ready(engine, port, || {}).await
+}
+
+pub async fn serve_with_ready(engine: OpenDmEngine, port: u16, ready: impl FnOnce()) -> anyhow::Result<()> {
     let addr = format!("127.0.0.1:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    ready();
     tracing::info!("NOD Web-Interception Bridge listening on http://{addr}");
     axum::serve(listener, build_router(engine)).await?;
     Ok(())

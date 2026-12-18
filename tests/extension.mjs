@@ -28,6 +28,17 @@ assert.deepEqual(actions.splice(0), [["prompt", item.url]]);
 ok = true;
 await browser.downloads.onCreated.fire(item);
 assert.deepEqual(actions.splice(0), [["prompt", item.url], "cancel", "erase"]);
+const normalGet = browser.storage.local.get;
+browser.storage.local.get = async () => ({autoIntercept:true, excludedHosts:["example.test"]});
+await browser.downloads.onCreated.fire(item);
+await browser.downloads.onCreated.fire({...item,url:"https://cdn.test/movie.zip",referrer:page});
+assert.deepEqual(actions, []);
+await browser.downloads.onCreated.fire({...item,url:"https://notexample.test/movie.zip"});
+assert.equal(actions.splice(0).length,3);
+browser.storage.local.get = async () => ({autoIntercept:true,bypassUntil:Date.now()+10000});
+await browser.downloads.onCreated.fire(item);
+assert.deepEqual(actions, []);
+browser.storage.local.get = normalGet;
 const pause = () => new Promise(resolve => setTimeout(resolve, 950));
 const nav = () => browser.webRequest.onBeforeRequest.fire({tabId: 1, type: "main_frame"});
 const media = (url, statusCode = 200, value = "application/vnd.apple.mpegurl") =>
