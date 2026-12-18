@@ -298,6 +298,7 @@ class MainActivity : AppCompatActivity() {
         m.menu.add(0, 5, 4, "Paramètres")
         m.menu.add(0, 6, 5, "Comment télécharger")
         m.menu.add(0, 7, 3, "Extensions")
+        m.menu.add(0, 8, 1, "Fichiers de la page (GIF, images, documents)")
         m.setOnMenuItemClickListener { mi ->
             when (mi.itemId) {
                 1 -> browser.reload()
@@ -307,6 +308,7 @@ class MainActivity : AppCompatActivity() {
                 5 -> settingsDialog()
                 6 -> showHowTo()
                 7 -> browser.showExtensions()
+                8 -> browser.showPageFiles()
             }
             true
         }

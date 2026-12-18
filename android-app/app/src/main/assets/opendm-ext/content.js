@@ -31,6 +31,17 @@ function detect() {
       if (m.content) r.srcs.push(m.content);
     }
   } catch (e) {}
+  r.files = [];
+  try {
+    const seen = new Set();
+    const fx = /\.(gif|pdf|zip|rar|7z|tar|gz|apk|epub|docx?|xlsx?|pptx?|odt|ods|csv|txt|png|jpe?g|webp|svg|bmp|heic|mp3|m4a|flac|wav|exe|msi|dmg|iso|torrent)(\?|#|$)/i;
+    const add = (u) => { if (u && u.indexOf("http") === 0 && !seen.has(u) && r.files.length < 150) { seen.add(u); r.files.push(u); } };
+    for (const g of document.images) {
+      const gs = g.currentSrc || g.src;
+      if (/\.gif(\?|#|$)/i.test(gs) || (g.naturalWidth >= 200 && g.naturalHeight >= 200)) add(gs);
+    }
+    for (const a of document.querySelectorAll("a[href]")) { if (fx.test(a.href.split("#")[0])) add(a.href); }
+  } catch (e) {}
   return r;
 }
 function send(o) {

@@ -10,7 +10,6 @@
         <item name="nodAccent">@color/accent</item>
         <item name="nodOnAccent">@color/onAccent</item>
         <item name="nodFabIdle">@color/fabIdle</item>
-        <item name="nodSignal">@color/signal</item>
         <item name="nodInfo">@color/info</item>
         <item name="android:windowLightStatusBar">@bool/lightBars</item>
         <item name="android:windowLightNavigationBar">@bool/lightBars</item>
@@ -133,7 +132,6 @@
         <item name="nodAccent">@color/blue_accent</item>
         <item name="nodOnAccent">@color/blue_onAccent</item>
         <item name="nodFabIdle">@color/blue_fabIdle</item>
-        <item name="nodSignal">@color/blue_signal</item>
         <item name="nodInfo">@color/blue_info</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>

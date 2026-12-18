@@ -63,6 +63,10 @@ try{var p=document.getElementById('movie_player');if(p&&p.getVideoData){var d=p.
 try{if(!r.vid){var m=location.href.match(/[?&]v=([\w-]{11})|shorts\/([\w-]{11})/);if(m)r.vid=m[1]||m[2];}}catch(e){}
 try{var vs=document.querySelectorAll('video,audio,video source,audio source');for(var i=0;i<vs.length;i++){var e=vs[i];var s=e.currentSrc||e.src;var d=(e.duration>0&&isFinite(e.duration))?e.duration:0;if(s&&s.indexOf('http')===0&&!(d>0&&d<45))r.srcs.push(s);if((e.tagName==='VIDEO'||e.tagName==='AUDIO')&&!e.paused&&e.currentTime>0&&!(d>0&&d<45))r.playing=true;}}catch(e){}
 try{var og=document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]');for(var j=0;j<og.length;j++){if(og[j].content)r.srcs.push(og[j].content);}}catch(e){}
+r.files=[];try{var seen={},fx=/\.(gif|pdf|zip|rar|7z|tar|gz|apk|epub|docx?|xlsx?|pptx?|odt|ods|csv|txt|png|jpe?g|webp|svg|bmp|heic|mp3|m4a|flac|wav|exe|msi|dmg|iso|torrent)(\?|#|$)/i;
+var add=function(u){if(u&&u.indexOf('http')===0&&!seen[u]&&r.files.length<150){seen[u]=1;r.files.push(u);}};
+var im=document.images;for(var k=0;k<im.length;k++){var g=im[k],gs=g.currentSrc||g.src;if(/\.gif(\?|#|$)/i.test(gs)||(g.naturalWidth>=200&&g.naturalHeight>=200))add(gs);}
+var as=document.querySelectorAll('a[href]');for(var q=0;q<as.length;q++){var h=as[q].href;if(fx.test(h.split('#')[0]))add(h);}}catch(e){}
 return JSON.stringify(r);})()"""
     }
 }

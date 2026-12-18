@@ -391,7 +391,8 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
             add("Ouvrir le lien en arrière-plan") { newTab(linkUri, background = true) }
             add("Copier le lien") { cm.setPrimaryClip(android.content.ClipData.newPlainText("lien", linkUri)); act.toast("Lien copié") }
             if (!linkText.isNullOrBlank()) add("Copier le texte du lien") { cm.setPrimaryClip(android.content.ClipData.newPlainText("texte", linkText)); act.toast("Texte copié") }
-            add("Télécharger la cible du lien") {
+            if (Files.isPlainFile(linkUri)) add("Télécharger le fichier (" + Files.kind(linkUri) + ")") { downloadFile(linkUri, page, t.userAgent()) }
+            else add("Télécharger la cible du lien") {
                 t.cookies(listOf(page, linkUri)) { ck -> act.openFormatSheet(linkUri, page, t.userAgent(), ck, linkText ?: "", emptyList()) }
             }
             add("Partager le lien") { share(linkUri) }
@@ -400,7 +401,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
             when (type) {
                 1 -> {
                     add("Ouvrir l'image dans un nouvel onglet") { newTab(srcUri) }
-                    add("Télécharger l'image") { downloadFile(srcUri, page, t.userAgent()) }
+                    add(if (Files.kind(srcUri) == "GIF") "Télécharger le GIF" else "Télécharger l'image") { downloadFile(srcUri, page, t.userAgent()) }
                     add("Copier l'adresse de l'image") { cm.setPrimaryClip(android.content.ClipData.newPlainText("image", srcUri)); act.toast("Adresse copiée") }
                 }
                 2, 3 -> add(if (type == 2) "Télécharger la vidéo" else "Télécharger l'audio") {
@@ -415,20 +416,55 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
             .show()
     }
 
-    /** Téléchargement simple d'un fichier (image…) avec le gestionnaire d'Android. */
-    private fun downloadFile(url: String, referer: String, ua: String) {
+    /** Téléchargement simple d'un fichier (GIF, image, PDF, ZIP…) avec le gestionnaire d'Android. */
+    private fun downloadFile(url: String, referer: String, ua: String, disposition: String? = null, mime: String? = null, quiet: Boolean = false) {
         try {
-            val name = URLUtil.guessFileName(url, null, null)
+            val name = URLUtil.guessFileName(url, disposition, mime)
             val req = android.app.DownloadManager.Request(Uri.parse(url))
+                .setTitle(name)
                 .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "NOD/$name")
                 .addRequestHeader("User-Agent", ua)
+            if (!mime.isNullOrBlank()) req.setMimeType(mime)
             if (referer.isNotBlank()) req.addRequestHeader("Referer", referer)
             CookieManager.getInstance().getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
             (act.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager).enqueue(req)
-            act.toast("Image enregistrée dans Téléchargements/NOD")
+            if (!quiet) act.toast("$name : enregistré dans Téléchargements/NOD")
         } catch (e: Exception) {
             act.toast("Téléchargement impossible : " + (e.message ?: ""))
+        }
+    }
+
+    private fun pageFiles(t: EngineTab): List<String> {
+        val arr = t.info.optJSONArray("files") ?: return emptyList()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until arr.length()) {
+            val u = arr.optString(i)
+            if (u.startsWith("http") && !AdBlock.isAd(u)) out.add(u)
+        }
+        // GIF d'abord, puis documents, puis images
+        return out.sortedBy { u -> when (Files.kind(u)) { "GIF" -> 0; "Image" -> 2; else -> 1 } }
+    }
+
+    /** Liste les GIF, images et documents de la page, à cocher puis télécharger. */
+    fun showPageFiles() {
+        val t = tab
+        if (t.home) { act.toast("Ouvre d'abord une page"); return }
+        inspect {
+            val files = pageFiles(t)
+            if (files.isEmpty()) { act.toast("Aucun GIF, image ou document trouvé sur cette page"); return@inspect }
+            val labels = files.map { u -> Files.kind(u) + " · " + URLUtil.guessFileName(u, null, null) }.toTypedArray()
+            val checked = BooleanArray(files.size) { i -> Files.kind(files[i]) == "GIF" }
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(act)
+                .setTitle("Fichiers de la page (" + files.size + ")")
+                .setMultiChoiceItems(labels, checked) { _, i, on -> checked[i] = on }
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Télécharger") { _, _ ->
+                    val pick = files.filterIndexed { i, _ -> checked[i] }
+                    pick.forEach { downloadFile(it, t.url ?: "", t.userAgent(), quiet = true) }
+                    if (pick.isNotEmpty()) act.toast(pick.size.toString() + " fichier(s) envoyé(s) dans Téléchargements/NOD")
+                }
+                .show()
         }
     }
 
@@ -437,6 +473,7 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
     override fun onDownload(t: EngineTab, url: String, ua: String, disposition: String?, mime: String?) {
         val name = URLUtil.guessFileName(url, disposition, mime)
         val page = t.url ?: ""
+        if (!Files.isMediaDownload(name, mime)) { downloadFile(url, page, ua, disposition, mime); return }
         t.cookies(listOf(page, url)) { ck ->
             act.openFormatSheet(url, page, ua, ck, name.substringBeforeLast('.'), emptyList())
         }
@@ -518,6 +555,8 @@ class BrowserController(private val act: MainActivity) : EngineTab.Host {
             val target = target(t)
             val st = streams(t)
             val title = t.info.optString("title").ifBlank { t.title ?: "" }
+            val noVideo = st.isEmpty() && t.info.optString("vid").isBlank() && !t.info.optBoolean("playing") && !isKnownVideoPage(target)
+            if (noVideo && pageFiles(t).isNotEmpty()) { showPageFiles(); return@inspect }
             t.cookies(listOf(page, target) + st) { ck -> act.openFormatSheet(target, page, t.userAgent(), ck, title, st) }
         }
     }
