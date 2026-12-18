@@ -118,34 +118,67 @@ impl RangeFile {
     }
 }
 
-/// Check the received hashes in the same pass that computes the final SHA-256.
+/// Read the staged file once. For large files the sequential SHA-256 runs
+/// concurrently with the independent block checks on the same buffers.
 pub(crate) async fn verify(stage: &Path, data: &Path) -> Result<String> {
     let map = fs::read(data.with_extension("map")).await?;
     ensure!(!map.is_empty() && map.len() % SLOT == 0 && map.len() <= 128 * SLOT,
         "Carte des blocs invalide");
-    let mut file = File::open(stage).await?;
-    let size = file.metadata().await?.len();
-    let mut whole = Sha256::new();
-    let mut buf = vec![0; 512 * 1024];
+    let path = stage.to_owned();
+    tokio::task::spawn_blocking(move || verify_sync(&path, &map)).await?
+}
+
+fn verify_sync(path: &Path, map: &[u8]) -> Result<String> {
+    use std::io::Read;
+    use std::sync::mpsc::sync_channel;
+    const BUFFER: usize = 256 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
     let blocks = (map.len() / SLOT) as u64;
     let chunk = size / blocks;
-    for (index, slot) in map.chunks_exact(SLOT).enumerate() {
-        let mut left = u64::from_le_bytes(slot[..8].try_into().unwrap());
-        let expected = if index as u64 + 1 == blocks { size - chunk * (blocks - 1) } else { chunk };
-        ensure!(left != 0 && left == expected, "Bloc {} incomplet", index + 1);
-        let mut part = Sha256::new();
-        while left > 0 {
-            let n = left.min(buf.len() as u64) as usize;
-            file.read_exact(&mut buf[..n]).await?;
-            part.update(&buf[..n]);
-            whole.update(&buf[..n]);
-            left -= n as u64;
+    std::thread::scope(move |scope| -> Result<String> {
+        // At most two queued buffers, one buffer being read and one being hashed.
+        let (send, receive) = sync_channel::<(Vec<u8>, usize)>(2);
+        let (recycle, free) = sync_channel::<Vec<u8>>(4);
+        let worker = if size >= 8 * 1024 * 1024 {
+            std::thread::Builder::new().name("nod-sha256".into()).spawn_scoped(scope, move || {
+                let mut hash = Sha256::new();
+                for (bytes, n) in receive {
+                    hash.update(&bytes[..n]);
+                    let _ = recycle.try_send(bytes);
+                }
+                hash
+            }).ok()
+        } else { None };
+        let mut whole = Sha256::new();
+        let mut buf = vec![0; BUFFER];
+        for (index, slot) in map.chunks_exact(SLOT).enumerate() {
+            let mut left = u64::from_le_bytes(slot[..8].try_into().unwrap());
+            let expected = if index as u64 + 1 == blocks { size - chunk * (blocks - 1) } else { chunk };
+            ensure!(left != 0 && left == expected, "Bloc {} incomplet", index + 1);
+            let mut part = Sha256::new();
+            while left > 0 {
+                let n = left.min(BUFFER as u64) as usize;
+                file.read_exact(&mut buf[..n])?;
+                part.update(&buf[..n]);
+                if worker.is_some() {
+                    send.send((buf, n)).map_err(|_| anyhow!("Calcul SHA-256 interrompu"))?;
+                    buf = free.try_recv().unwrap_or_else(|_| vec![0; BUFFER]);
+                } else {
+                    whole.update(&buf[..n]);
+                }
+                left -= n as u64;
+            }
+            ensure!(part.finalize()[..] == slot[8..],
+                "Contrôle SHA-256 du bloc {} en échec. Reprenez le téléchargement.", index + 1);
         }
-        if part.finalize()[..] != slot[8..] {
-            return Err(anyhow!("Contrôle SHA-256 du bloc {} en échec. Reprenez le téléchargement.", index + 1));
+        drop(send);
+        if let Some(thread) = worker {
+            whole = thread.join().map_err(|_| anyhow!("Calcul SHA-256 interrompu"))?;
         }
-    }
-    Ok(format!("{:x}", whole.finalize()))
+        ensure!(file.metadata()?.len() == size, "La taille du fichier a changé pendant le contrôle");
+        Ok(format!("{:x}", whole.finalize()))
+    })
 }
 
 #[cfg(test)]
@@ -172,6 +205,26 @@ mod tests {
         assert!(verify(&shared.data, &shared.data).await.is_err());
         assert!(shared.resume_hash(&specs[0], 3).await.unwrap().is_some());
         assert!(shared.resume_hash(&specs[1], 4).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn pipeline_checks_both_uneven_blocks_and_stops_on_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("test.ranges");
+        let bytes = vec![97u8; (8 << 20) + 1];
+        fs::write(&data, &bytes).await.unwrap();
+        let shared = RangeFile::new(&data);
+        fs::write(&shared.map, [0; 2*SLOT]).await.unwrap();
+        for spec in crate::downloader::plan_segments(bytes.len() as u64, 2, &data) {
+            let mut part = Sha256::new();
+            part.update(&bytes[spec.start as usize..=spec.end as usize]);
+            shared.save(spec.index, spec.end - spec.start + 1, &part).await.unwrap();
+        }
+        assert_eq!(verify(&data, &data).await.unwrap(), format!("{:x}", Sha256::digest(&bytes)));
+        let mut modified = bytes;
+        modified[0] = 0;
+        fs::write(&data, modified).await.unwrap();
+        assert!(verify(&data, &data).await.is_err());
     }
 
     #[tokio::test]
