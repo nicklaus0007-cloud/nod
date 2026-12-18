@@ -1,0 +1,40 @@
+name: Compare NOD and Prism on Windows
+on:
+  push:
+    branches: [development/nod-020]
+    paths:
+      - 'benchmarks/**'
+      - '.github/workflows/compare.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /benchmarks/prism.py
+            /NOD-0.3.1-Windows-x64.zip
+      - name: Check tested NOD archive
+        shell: pwsh
+        run: |
+          $zip = "NOD-0.3.1-Windows-x64.zip"
+          if ((Get-FileHash $zip).Hash -ne 'C73BC396664DB528D99756914947064277A2D778D206C90FB7411610B20E65A3') { throw 'Unexpected NOD archive' }
+          Expand-Archive -LiteralPath $zip -DestinationPath tested
+      - uses: actions/checkout@v5
+        with:
+          repository: FortoGraphy/prism-download-manager
+          ref: 600bec452ab8ffa7451dbaa3591c755e7e8cf11e
+          path: prism
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile official Prism 1.4.0 benchmark executable
+        working-directory: prism
+        run: cargo build --locked --release -p prism-engine --example prism-get
+      - name: Compare eight connections with SHA-256 verification
+        working-directory: tested
+        run: python ../benchmarks/prism.py ../prism/target/release/examples/prism-get.exe
