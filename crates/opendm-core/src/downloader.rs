@@ -91,6 +91,19 @@ impl HttpBudget {
 fn layout(total: u64, requested: u8) -> (u8, u8) {
     let workers = requested.clamp(1, 32).min((total / (256 * 1024)).clamp(1, 32) as u8);
     let blocks = ((total / (1024 * 1024)).min(128) as u8).clamp(workers, workers * 4);
+    (workers, if total >= 32 << 20 && total < 256 << 20 { blocks.min(workers * 2) } else { blocks })
+}
+
+// Preserve the checkpoint geometry of older downloads, including 0.2.x
+// imports without a .map. The identity still binds URL, validator and layout.
+fn resume_layout(total: u64, requested: u8, prefix: &Path) -> (u8, u8) {
+    let (workers, blocks) = layout(total, requested);
+    if (32 << 20..256 << 20).contains(&total) && prefix.with_extension("validator").exists() {
+        let old = ((total >> 20).min(128) as u8).clamp(workers, workers * 4);
+        if std::fs::metadata(prefix.with_extension("map")).map_or(true, |m| m.len() == u64::from(old) * 40) {
+            return (workers, old);
+        }
+    }
     (workers, blocks)
 }
 
@@ -137,7 +150,7 @@ pub(crate) async fn restore_progress(task: &mut crate::models::DownloadTask, pre
     task.downloaded_bytes = 0;
     task.segment_progress.clear();
     let Some(total) = task.total_bytes else { return };
-    let (workers, blocks) = layout(total, task.segments);
+    let (workers, blocks) = resume_layout(total, task.segments, prefix);
     if !task.supports_ranges || workers < 2 { return; }
     let Ok(identity) = tokio::fs::read_to_string(prefix.with_extension("validator")).await else { return };
     if identity.len() != 64 || !identity.bytes().all(|b| b.is_ascii_hexdigit()) { return; }
@@ -203,11 +216,11 @@ pub async fn download_standard_file<F>(
     headers: RequestHeaders,
     cancel_rx: watch::Receiver<bool>,
     mut on_progress: F,
-) -> Result<Vec<PathBuf>>
+) -> Result<(Vec<PathBuf>, Option<String>)>
 where
     F: FnMut(u64, Option<u64>, u64, Vec<SegmentProgress>) + Send + 'static,
 {
-    let (workers, blocks) = layout(total_bytes.unwrap_or(0), segments);
+    let (workers, blocks) = resume_layout(total_bytes.unwrap_or(0), segments, temp_prefix);
     let use_multi =
         supports_ranges && total_bytes.map(|b| b > 1024 * 64).unwrap_or(false) && workers > 1;
 
@@ -242,7 +255,7 @@ where
                 },
             )
             .await?;
-            Ok::<_, anyhow::Error>(vec![part_path])
+            Ok::<_, anyhow::Error>((vec![part_path], None))
         }
     };
     if !use_multi {
@@ -280,12 +293,19 @@ where
     }
 
     let mut handles = Vec::with_capacity(specs.len());
-    for (idx, spec) in specs.iter().cloned().enumerate() {
+    let (ready, rx_ready) = std::sync::mpsc::channel();
+    let data = shared.data.clone();
+    let verifier = tokio::task::spawn_blocking(move || crate::range_file::verify_live(&data, blocks, rx_ready));
+    let jobs = Arc::new(specs.iter().cloned().zip(seg_counters.iter().cloned())
+        .zip(seg_statuses.iter().cloned()).collect::<Vec<_>>());
+    let next = Arc::new(AtomicU8::new(0));
+    for _ in 0..blocks {
+        let jobs = jobs.clone();
+        let next = next.clone();
+        let ready = ready.clone();
         let client = client.clone();
         let url = url.to_string();
         let counter = Arc::clone(&downloaded_counter);
-        let seg_counter = Arc::clone(&seg_counters[idx]);
-        let seg_status = Arc::clone(&seg_statuses[idx]);
         let hdrs = headers.clone();
         let mut rx = cancel_rx.clone();
 
@@ -295,6 +315,8 @@ where
         let fallback = fallback.clone();
         let budget = budget.clone();
         handles.push(tokio::spawn(async move {
+            // Assign in file order after admission, independent of Tokio scheduling.
+            let mut job = None;
             for attempt in 0..=3u32 {
                 if *rx.borrow() { return Err(anyhow!("Téléchargement interrompu")); }
                 let permit = tokio::select! {
@@ -312,9 +334,11 @@ where
                         _ = tokio::time::sleep_until(until) => {}
                     }
                 }
+                let idx = *job.get_or_insert_with(|| next.fetch_add(1, Ordering::Relaxed) as usize);
+                let ((spec, seg_counter), seg_status) = &jobs[idx];
                 let before = seg_counter.load(Ordering::Relaxed);
                 let result = download_segment(
-                    &client, &url, &spec, &shared, total, counter.clone(), seg_counter.clone(),
+                    &client, &url, spec, &shared, total, counter.clone(), seg_counter.clone(),
                     seg_status.clone(), &budget, hdrs.clone(), &mut rx,
                 ).await;
                 let mut delay = Duration::from_millis(350 << attempt);
@@ -324,6 +348,7 @@ where
                             let extra = target.lock().await.success();
                             if extra != 0 { slots.add_permits(extra); }
                         }
+                        let _ = ready.send(spec.index);
                         return Ok(SegmentResult::Done);
                     }
                     Ok(SegmentResult::RangeIgnored) => {
@@ -359,6 +384,7 @@ where
         }));
     }
 
+    drop(ready);
     // Progress reporter loop
     let reporter_counter = Arc::clone(&downloaded_counter);
     let reporter_specs = specs.clone();
@@ -396,6 +422,15 @@ where
         }
     };
 
+    // Join even on cancel/fallback so no verifier holds files across a restart.
+    let sync = async {
+        if results.iter().all(|r| matches!(r, Ok(Ok(SegmentResult::Done)))) {
+            shared.writer(0).await?.sync_all().await?;
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+    let (verified, synced) = tokio::join!(verifier, sync);
+    synced?;
     let mut retry_single = false;
     for result in results {
         if matches!(result??, SegmentResult::RangeIgnored) {
@@ -411,8 +446,7 @@ where
         return single(on_progress).await;
     }
 
-    shared.writer(0).await?.sync_all().await?;
-    Ok(vec![shared.data])
+    Ok((vec![shared.data], Some(verified??)))
 }
 
 fn apply_headers(
@@ -654,7 +688,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
         let (_tx, rx) = watch::channel(false);
-        let paths = download_standard_file(
+        let (paths, _) = download_standard_file(
             &Client::new(), &url, &dir.path().join("test"), Some(2097152),
             true, 8, Arc::new(HttpBudget::new(None)), RequestHeaders::default(), rx, |_, _, _, _| {},
         ).await.unwrap();
@@ -682,7 +716,13 @@ mod tests {
     fn adaptive_layout_bounds_workers_and_ranges() {
         assert_eq!(layout(65536, 32), (1, 1));
         assert_eq!(layout(8 << 20, 8), (8, 8));
-        assert_eq!(layout(64 << 20, 8), (8, 32));
+        assert_eq!(layout(64 << 20, 8), (8, 16));
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("old");
+        std::fs::write(prefix.with_extension("validator"), b"stamp").unwrap();
+        assert_eq!(resume_layout(64 << 20, 8, &prefix), (8, 32));
+        std::fs::write(prefix.with_extension("map"), [0; 16 * 40]).unwrap();
+        assert_eq!(resume_layout(64 << 20, 8, &prefix), (8, 16));
         assert_eq!(layout(1 << 30, 255), (32, 128));
     }
 

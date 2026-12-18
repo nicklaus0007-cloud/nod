@@ -37,13 +37,16 @@ pub async fn assemble_parts(part_paths: &[PathBuf], output_path: &Path) -> Resul
 
 /// Stage beside the destination so publication never crosses a volume boundary.
 /// A single stream on the same filesystem needs no second copy.
-pub async fn stage_parts(parts: &[PathBuf], stage: &Path) -> Result<String> {
+pub async fn stage_parts(parts: &[PathBuf], stage: &Path, verified: Option<String>) -> Result<String> {
     if let Some(parent) = stage.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     if let [only] = parts {
         let linked = tokio::fs::hard_link(only, stage).await.is_ok();
         if only.extension().is_some_and(|ext| ext == "ranges") {
+            if linked {
+                if let Some(hash) = verified { return Ok(hash); }
+            }
             if !linked { assemble_parts(parts, stage).await?; }
             return crate::range_file::verify(stage, only).await;
         }
@@ -94,7 +97,7 @@ mod tests {
         let stage = dir.path().join("one.partial");
         let dest = dir.path().join("one.bin");
         tokio::fs::write(&part, b"ready").await.unwrap();
-        stage_parts(&[part.clone()], &stage).await.unwrap();
+        stage_parts(&[part.clone()], &stage, None).await.unwrap();
         assert!(!dest.exists());
         tokio::fs::write(&dest, b"mine").await.unwrap();
         let temp = tempfile::TempPath::try_from_path(stage).unwrap();

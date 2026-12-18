@@ -25,6 +25,10 @@ impl HistoryStore {
 
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
+        // Fewer journal creation and flush cycles on local disks. Fall back
+        // to the current journal on filesystems without WAL support.
+        let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0));
+        conn.execute_batch("PRAGMA synchronous=FULL;")?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS downloads (
                 id TEXT PRIMARY KEY,

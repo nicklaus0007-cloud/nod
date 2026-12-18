@@ -91,7 +91,7 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.3.2 (New Open Download)")
+            .user_agent("NOD/0.3.3 (New Open Download)")
             .build()?;
 
         let queue = Arc::new(queue::Queue::new(cfg.max_concurrent_downloads));
@@ -402,10 +402,10 @@ impl OpenDmEngine {
                 .await;
 
                 match dl_res {
-                    Ok(part_paths) => {
+                    Ok((part_paths, verified)) => {
                         if self.is_paused_or_canceled(id).await { return; }
                         self.set_stage(id, DownloadStage::AssemblingAndMuxing).await;
-                        if let Err(e) = self.publish_file(id, &part_paths, &output_path, probe.total_bytes).await {
+                        if let Err(e) = self.publish_file(id, &part_paths, &output_path, probe.total_bytes, verified).await {
                             if !self.is_paused_or_canceled(id).await {
                                 self.fail_task(id, e.to_string()).await;
                             }
@@ -476,6 +476,7 @@ impl OpenDmEngine {
 
     async fn publish_file(
         &self, id: Uuid, parts: &[PathBuf], output: &std::path::Path, expected: Option<u64>,
+        verified: Option<String>,
     ) -> Result<()> {
         let stage = output.with_file_name(format!(".nod-{id}.partial"));
         if stage == output || output.exists() {
@@ -484,7 +485,7 @@ impl OpenDmEngine {
         // Only this task writes its private staging path. A crashed assembly can be rebuilt.
         downloader::remove_if_present(&stage).await?;
         let temp = tempfile::TempPath::try_from_path(stage.clone())?;
-        let sha = muxer::stage_parts(parts, &stage).await?;
+        let sha = muxer::stage_parts(parts, &stage, verified).await?;
         let size = tokio::fs::metadata(&stage).await?.len();
         if size == 0 || expected.is_some_and(|n| n != size) {
             return Err(anyhow!("Taille finale incorrecte ({size} octets)"));

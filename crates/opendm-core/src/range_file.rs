@@ -61,7 +61,9 @@ impl RangeFile {
             }
         }
         fs::write(stamp, identity.unwrap_or("")).await?;
-        for spec in specs { let _ = remove_if_present(&spec.part_path).await; }
+        if old.is_some() {
+            for spec in specs { let _ = remove_if_present(&spec.part_path).await; }
+        }
         Ok(())
     }
 
@@ -125,10 +127,21 @@ pub(crate) async fn verify(stage: &Path, data: &Path) -> Result<String> {
     ensure!(!map.is_empty() && map.len() % SLOT == 0 && map.len() <= 128 * SLOT,
         "Carte des blocs invalide");
     let path = stage.to_owned();
-    tokio::task::spawn_blocking(move || verify_sync(&path, &map)).await?
+    tokio::task::spawn_blocking(move || verify_sync(&path, map, None)).await?
 }
 
-fn verify_sync(path: &Path, map: &[u8]) -> Result<String> {
+// Only finished and flushed ranges become readable. Markers can arrive
+// out of order. Dropping every sender interrupts a failed or paused transfer.
+pub(crate) fn verify_live(path: &Path, blocks: u8, ready: std::sync::mpsc::Receiver<u8>) -> Result<String> {
+    verify_sync(path, vec![0; blocks as usize * SLOT], Some(ready))
+}
+
+fn verify_sync(path: &Path, mut map: Vec<u8>, ready: Option<std::sync::mpsc::Receiver<u8>>) -> Result<String> {
+    use std::io::Seek;
+    let mut checkpoints = if ready.is_some() {
+        Some(std::fs::File::open(path.with_extension("map"))?)
+    } else { None };
+    let mut finished = vec![false; map.len() / SLOT];
     use std::io::Read;
     use std::sync::mpsc::sync_channel;
     const BUFFER: usize = 256 * 1024;
@@ -152,7 +165,16 @@ fn verify_sync(path: &Path, map: &[u8]) -> Result<String> {
         } else { None };
         let mut whole = Sha256::new();
         let mut buf = vec![0; BUFFER];
-        for (index, slot) in map.chunks_exact(SLOT).enumerate() {
+        for (index, slot) in map.chunks_exact_mut(SLOT).enumerate() {
+            if let (Some(rx), Some(slots)) = (&ready, &mut checkpoints) {
+                while !finished[index] {
+                    let i = rx.recv()? as usize;
+                    ensure!(i < finished.len() && !finished[i], "Invalid range marker");
+                    finished[i] = true;
+                }
+                slots.seek(SeekFrom::Start((index * SLOT) as u64))?;
+                slots.read_exact(slot)?;
+            }
             let mut left = u64::from_le_bytes(slot[..8].try_into().unwrap());
             let expected = if index as u64 + 1 == blocks { size - chunk * (blocks - 1) } else { chunk };
             ensure!(left != 0 && left == expected, "Bloc {} incomplet", index + 1);
@@ -221,6 +243,14 @@ mod tests {
             shared.save(spec.index, spec.end - spec.start + 1, &part).await.unwrap();
         }
         assert_eq!(verify(&data, &data).await.unwrap(), format!("{:x}", Sha256::digest(&bytes)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(1).unwrap();
+        tx.send(0).unwrap();
+        assert_eq!(verify_live(&data, 2, rx).unwrap(), format!("{:x}", Sha256::digest(&bytes)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(0).unwrap();
+        drop(tx);
+        assert!(verify_live(&data, 2, rx).is_err());
         let mut modified = bytes;
         modified[0] = 0;
         fs::write(&data, modified).await.unwrap();
