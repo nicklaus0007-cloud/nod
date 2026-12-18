@@ -288,7 +288,7 @@ class DownloadService : Service() {
                         val bps = (done - lastB) * 1000 / (now - lastT)
                         lastT = now; lastB = done
                         DownloadStore.update(id, persist = false) {
-                            if (total > 0) { it.progress = done * 100f / total; it.eta = if (bps > 0) ((total - done) / bps).toInt() else -1 }
+                            if (total > 0) { it.progress = done * 100f / total; it.eta = if (bps > 0) (total - done) / bps else -1L }
                             it.speed = Probe.fmtSize(bps) + "/s"
                             it.sizeText = if (total > 0) Probe.fmtSize(total) else Probe.fmtSize(done)
                         }
