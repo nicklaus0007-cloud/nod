@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AfterAll,
+  AfterAllState,
+  AppRelease,
+  Collection,
+  GrabState,
+  PendingBatch,
+  ToolUpdate,
   DownloadTask,
   OpenDmConfig,
   ProbeResult,
@@ -118,6 +125,29 @@ export const api = {
   async closeSelf(): Promise<void> {
     return invoke("close_self");
   },
+  // ---- Windows : démarrage automatique, fin des téléchargements, mises à jour ----
+  async getAutostart(): Promise<boolean> { return invoke("get_autostart"); },
+  async setAutostart(enabled: boolean): Promise<void> { return invoke("set_autostart", { enabled }); },
+  async getAfterAll(): Promise<AfterAllState> { return invoke("get_after_all"); },
+  async setAfterAll(action: AfterAll): Promise<void> { return invoke("set_after_all", { action }); },
+  async updateTools(): Promise<ToolUpdate> { return invoke("update_tools"); },
+  async checkAppUpdate(): Promise<AppRelease | null> { return invoke("check_app_update"); },
+  async installAppUpdate(release: AppRelease): Promise<void> {
+    return invoke("install_app_update", { release });
+  },
+
+  // ---- Listes : playlists, pages, sites, torrents ----
+  async collectPlaylist(url: string): Promise<Collection> { return invoke("collect_playlist", { url }); },
+  async startGrab(options: { url: string; depth: number; max_pages: number }): Promise<string> {
+    return invoke("start_grab", { options });
+  },
+  async grabState(id: string): Promise<GrabState | null> { return invoke("grab_state", { id }); },
+  async stopGrab(id: string): Promise<void> { return invoke("stop_grab", { id }); },
+  async takeBatch(): Promise<PendingBatch | null> { return invoke("take_batch"); },
+  async importTorrent(bytes: Uint8Array): Promise<void> {
+    return invoke("import_torrent", { bytes: Array.from(bytes) });
+  },
+
   async showMain(): Promise<void> {
     return invoke("show_main");
   },

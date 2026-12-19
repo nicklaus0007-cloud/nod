@@ -53,6 +53,7 @@
         color: #e2e8f0;
       }
       [hidden] { display:none !important; }
+      .hint { margin: 0 0 10px; font-size: 11px; color: #94a3b8; }
       #hostName { overflow-wrap:anywhere; }
       label {
         display: flex;
@@ -133,6 +134,9 @@
     <button id="resetPosBtn" class="secondary">Réinitialiser la position sur le média</button>
 
     <button id="downloadPageBtn">Télécharger avec NOD</button>
+    <button id="linksBtn" class="secondary">Liens, images et vidéos de la page…</button>
+    <button id="playlistBtn" class="secondary" hidden>Toute la playlist ou la chaîne…</button>
+    <p class="hint">Alt + clic sur un lien : le navigateur garde le téléchargement.</p>
 
     <section id="renew" hidden>
       <div class="section-title">Lien expiré</div>

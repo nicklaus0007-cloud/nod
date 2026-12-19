@@ -89,6 +89,7 @@ async function init() {
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
   if (!tab?.url || !/^https?:\/\//i.test(tab.url)) {
     pageBtn.disabled = true;
+    document.getElementById("linksBtn").disabled = true;
     return;
   }
   const host = new URL(tab.url).hostname;
@@ -113,6 +114,19 @@ async function init() {
   pageBtn.onclick = () => send(tab.url, pageBtn);
 
   const tabId = tab.id;
+  const lists = { linksBtn: "links", playlistBtn: "playlist" };
+  document.getElementById("playlistBtn").hidden =
+    !/[?&]list=|\/playlist\b|\/(@|channel\/|c\/|user\/|sets\/|showcase\/)/i.test(tab.url);
+  for (const [name, kind] of Object.entries(lists)) {
+    const button = document.getElementById(name);
+    button.onclick = async () => {
+      button.disabled = true;
+      const result = await ext.runtime.sendMessage({type: "SEND_BATCH", kind, tabId}).catch(() => null);
+      if (result?.ok) return window.close();
+      button.disabled = false;
+      button.textContent = serverCfg ? "Rechargez la page, puis réessayez" : "Ouvrez NOD, puis réessayez";
+    };
+  }
   const {media = []} = await ext.runtime.sendMessage({type: "GET_TAB_MEDIA", tabId});
   if (media.length) mediaList.replaceChildren();
   for (const url of media) {

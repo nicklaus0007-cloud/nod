@@ -1,4 +1,4 @@
-export type ContentType = "standard_file" | "streaming_video";
+export type ContentType = "standard_file" | "streaming_video" | "torrent";
 
 export type DownloadStage =
   | "initializing"
@@ -37,6 +37,50 @@ export interface FormatOption {
   label: string;
 }
 
+export interface TorrentFile {
+  index: number;
+  path: string;
+  size: number;
+}
+
+export interface LinkItem {
+  url: string;
+  title: string;
+  kind: string;
+  duration_seconds?: number | null;
+}
+
+/** Liste envoyée par l'extension du navigateur. */
+export interface PendingBatch {
+  kind: "playlist" | "links";
+  url: string;
+  title?: string | null;
+  items: LinkItem[];
+  user_agent?: string | null;
+  cookies?: string | null;
+}
+
+export interface Collection {
+  title: string;
+  items: LinkItem[];
+  truncated: boolean;
+}
+
+export interface GrabState {
+  title: string;
+  visited: number;
+  waiting: number;
+  done: boolean;
+  error?: string | null;
+  items: LinkItem[];
+}
+
+export type AfterAll = "nothing" | "sleep" | "shutdown" | "quit";
+export interface AfterAllState { action: AfterAll; remaining?: number | null }
+
+export interface ToolUpdate { messages: string[]; changed: boolean; failed: boolean }
+export interface AppRelease { version: string; sha256: string; signature: string; notes: string }
+
 export interface ProbeResult {
   url: string;
   filename: string;
@@ -48,6 +92,7 @@ export interface ProbeResult {
   thumbnail?: string | null;
   duration_seconds?: number | null;
   formats: FormatOption[];
+  files?: TorrentFile[];
 }
 
 export interface SegmentProgress {
@@ -109,6 +154,12 @@ export interface StartDownloadRequest {
   download_subtitles?: boolean;
   scheduled_at?: string | null;
   start_paused?: boolean;
+  embed_chapters?: boolean;
+  sponsorblock?: string;
+  torrent_files?: number[];
+  /** Ajout immédiat : l'adresse est analysée au démarrage du téléchargement. */
+  deferred?: boolean;
+  content_type?: ContentType;
 }
 
 export interface OpenDmConfig {
@@ -124,6 +175,11 @@ export interface OpenDmConfig {
   yt_dlp_path?: string | null;
   ffmpeg_path?: string | null;
   category_dirs?: Record<string, string>;
+  notify: boolean;
+  auto_update_tools: boolean;
+  subtitle_langs: string;
+  intercept_min_kb: number;
+  torrent_upload_kbps: number;
 }
 
 export interface ToolStatus {
@@ -147,4 +203,7 @@ export interface PendingIntercept {
   page_url?: string | null;
   probe: ProbeResult;
   created_at: string;
+  download_subtitles?: boolean;
+  embed_chapters?: boolean;
+  sponsorblock?: string | null;
 }

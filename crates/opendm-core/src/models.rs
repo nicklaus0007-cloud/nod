@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub enum ContentType {
     StandardFile,
     StreamingVideo,
+    Torrent,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -53,6 +54,14 @@ pub struct FormatOption {
     pub label: String,
 }
 
+/// Fichier contenu dans un torrent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentFile {
+    pub index: usize,
+    pub path: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProbeResult {
     pub url: String,
@@ -67,6 +76,18 @@ pub struct ProbeResult {
     pub thumbnail: Option<String>,
     pub duration_seconds: Option<f64>,
     pub formats: Vec<FormatOption>,
+    /// Contenu d'un torrent. Vide tant que ses métadonnées ne sont pas connues.
+    #[serde(default)]
+    pub files: Vec<TorrentFile>,
+    /// Analyse repoussée au démarrage réel (ajout rapide de longues listes).
+    #[serde(skip)]
+    pub deferred: Option<Deferred>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Deferred {
+    /// Le nom vient de l'adresse seule : l'analyse pourra le corriger.
+    pub rename: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,9 +139,16 @@ pub struct DownloadTask {
     /// Le lien a expiré ou a été refusé : il faut un nouveau lien (page d'origine).
     #[serde(default)]
     pub needs_refresh: bool,
+    #[serde(default)]
+    pub embed_chapters: bool,
+    /// « mark » (chapitres) ou « remove » (passages sponsorisés retirés).
+    #[serde(default)]
+    pub sponsorblock: Option<String>,
+    #[serde(default)]
+    pub torrent_files: Option<Vec<usize>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StartDownloadRequest {
     #[serde(default)]
     pub window: Option<crate::schedule::WeeklyWindow>,
@@ -144,6 +172,18 @@ pub struct StartDownloadRequest {
     /// Page du navigateur d'où vient le téléchargement.
     #[serde(default)]
     pub page_url: Option<String>,
+    #[serde(default)]
+    pub embed_chapters: bool,
+    #[serde(default)]
+    pub sponsorblock: Option<String>,
+    #[serde(default)]
+    pub torrent_files: Option<Vec<usize>>,
+    /// Ajoute la tâche sans analyser l'adresse tout de suite.
+    #[serde(default)]
+    pub deferred: bool,
+    /// Type déjà connu (vidéo d'une playlist), utile seulement avec `deferred`.
+    #[serde(default)]
+    pub content_type: Option<ContentType>,
 }
 
 /// Nouveau lien fourni par l'extension pour un téléchargement dont le lien a expiré.
@@ -176,6 +216,33 @@ pub struct OpenDmConfig {
     /// Dossier mémorisé par catégorie (« videos », « music », « compressed »…).
     #[serde(default)]
     pub category_dirs: std::collections::HashMap<String, String>,
+    /// Notification Windows à la fin d'un téléchargement.
+    #[serde(default = "enabled")]
+    pub notify: bool,
+    /// Mise à jour automatique de yt-dlp et FFmpeg.
+    #[serde(default = "enabled")]
+    pub auto_update_tools: bool,
+    /// Langues des sous-titres, au format de yt-dlp.
+    #[serde(default = "default_subtitle_langs")]
+    pub subtitle_langs: String,
+    /// Taille sous laquelle le navigateur garde le téléchargement (0 : aucune limite).
+    #[serde(default)]
+    pub intercept_min_kb: u64,
+    /// Débit d'envoi maximal des torrents en Kio/s (0 : illimité).
+    #[serde(default = "default_torrent_upload")]
+    pub torrent_upload_kbps: u64,
+}
+
+pub(crate) fn enabled() -> bool {
+    true
+}
+
+pub(crate) fn default_subtitle_langs() -> String {
+    "fr.*,en.*".into()
+}
+
+pub(crate) fn default_torrent_upload() -> u64 {
+    200
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,4 +271,41 @@ pub struct PendingIntercept {
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub page_url: Option<String>,
+    #[serde(default)]
+    pub download_subtitles: bool,
+    #[serde(default)]
+    pub embed_chapters: bool,
+    #[serde(default)]
+    pub sponsorblock: Option<String>,
+}
+
+/// Adresse proposée dans une liste (page web, playlist, site).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkItem {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    /// « video », « audio », « image », « document », « archive », « program »,
+    /// « stream », « torrent », « page » ou « other ».
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub duration_seconds: Option<f64>,
+}
+
+/// Liste envoyée par l'extension, à présenter dans la fenêtre principale.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingBatch {
+    /// « playlist » ou « links ».
+    pub kind: String,
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub items: Vec<LinkItem>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    /// Cookies du site de la page, réservés aux liens de ce même site.
+    #[serde(default)]
+    pub cookies: Option<String>,
 }

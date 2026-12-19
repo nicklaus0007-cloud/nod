@@ -635,3 +635,29 @@ table.dl-table tbody tr:hover td {
 .weekdays .btn { flex:1; justify-content:center; padding:6px; font-size:12px; }
 .weekdays .btn[aria-pressed=true] { color:var(--accent); background:var(--rail-active); border-color:var(--accent); }
 .weekly small { display:block; font-size:12px; line-height:1.55; color:var(--text-muted); }
+
+/* Listes, torrents, options vidéo et dépôt de liens. */
+.collect-modal { width:760px; }
+.tabs, .kinds, .extras, .row.wrap { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.tabs [aria-selected=true], .kinds [aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:var(--rail-active); }
+.kinds input { flex:1 1 130px; width:auto; }
+.extras { gap:6px 16px; font-size:12px; color:var(--text-muted); }
+.extras label, .inline, .torrent-all { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--text-muted); }
+.extras select, .inline select { width:auto; padding:4px 7px; font-size:12px; }
+.muted { color:var(--text-muted); }
+.torrent-files { display:flex; flex-direction:column; gap:6px; flex:none; }
+[data-mode="dark"] { color-scheme:dark; }
+[data-mode="light"] { color-scheme:light; }
+.pick-list { max-height:130px; overflow:auto; border:1px solid var(--border); border-radius:8px; background:var(--bg); padding:4px; }
+.pick-list.tall { max-height:min(38vh, 340px); }
+.pick-list label { display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:5px; font-size:12px; content-visibility:auto; contain-intrinsic-size:auto 25px; }
+.pick-list label:hover { background:var(--bg-hover); }
+.pick-list span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pick-list em { color:var(--text-muted); font-style:normal; }
+.pick-list small { color:var(--text-muted); white-space:nowrap; }
+.pick-list p { padding:8px; font-size:12px; }
+.weekly label.check { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+.weekly label.check input { display:inline-block; width:auto; margin:0; }
+.drop-hint { position:fixed; inset:10px; z-index:60; display:grid; place-items:center; pointer-events:none;
+  border:2px dashed var(--accent); border-radius:14px; background:color-mix(in srgb, var(--bg) 82%, transparent);
+  color:var(--text); font-size:19px; font-weight:600; }

@@ -38,6 +38,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     root = pathlib.Path(tmp)
     exe = root / "NOD-Test.exe"
     shutil.copyfile(sys.argv[1], exe)
+    # Compilation locale (MinGW) : la bibliothèque WebView2 est à côté du programme.
+    loader = pathlib.Path(sys.argv[1]).with_name("WebView2Loader.dll")
+    if loader.exists():
+        shutil.copyfile(loader, root / loader.name)
     (root / "portable.txt").touch()
     store = root / "opendm-data"
     store.mkdir()

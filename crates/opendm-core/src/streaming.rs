@@ -170,6 +170,8 @@ fn parse_yt_dlp_json(url: &str, info: &Value) -> Result<ProbeResult> {
         thumbnail,
         duration_seconds,
         formats,
+        files: vec![],
+        deferred: None,
     })
 }
 
@@ -289,6 +291,7 @@ pub fn curate_formats(raw: &[FormatOption]) -> Vec<FormatOption> {
                     .unwrap_or_default()
             ),
         });
+        out.extend(other_audio_formats());
     }
 
     if out.is_empty() {
@@ -307,8 +310,66 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+/// M4A et Opus reprennent la piste d'origine quand elle existe ; FLAC la convertit.
+fn other_audio_formats() -> Vec<FormatOption> {
+    [
+        ("m4a", "bestaudio[ext=m4a]/bestaudio/best", "M4A • audio seul, sans conversion si possible"),
+        ("opus", "bestaudio[acodec^=opus]/bestaudio/best", "Opus • audio seul, sans conversion si possible"),
+        ("flac", "bestaudio/best", "FLAC • audio seul, fichier plus lourd"),
+    ]
+    .map(|(ext, format_id, label)| FormatOption {
+        format_id: format_id.to_string(),
+        ext: ext.to_string(),
+        resolution: None,
+        fps: None,
+        vcodec: None,
+        acodec: Some(ext.to_string()),
+        filesize_approx: None,
+        has_video: false,
+        has_audio: true,
+        label: label.to_string(),
+    })
+    .to_vec()
+}
+
+/// Options ajoutées au fichier vidéo final.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extras<'a> {
+    /// Langues des sous-titres à intégrer.
+    pub subtitles: Option<&'a str>,
+    pub chapters: bool,
+    /// « mark » ou « remove ».
+    pub sponsorblock: Option<&'a str>,
+}
+
+impl Extras<'_> {
+    fn args(&self, container: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        // MPEG-TS ne contient ni chapitres ni sous-titres texte.
+        if container == "ts" {
+            return args;
+        }
+        let video = matches!(container, "" | "mp4" | "mkv" | "webm");
+        if let Some(langs) = self.subtitles.filter(|_| video) {
+            let langs: String = langs.chars().filter(|c| !c.is_whitespace()).collect();
+            let langs = if langs.is_empty() { "all".into() } else { langs };
+            args.push("--embed-subs".into());
+            args.push(format!("--sub-langs={langs},-live_chat"));
+        }
+        if self.chapters {
+            args.push("--embed-chapters".into());
+        }
+        match self.sponsorblock {
+            Some("mark") => args.extend(["--sponsorblock-mark=all".into(), "--embed-chapters".into()]),
+            Some("remove") => args.push("--sponsorblock-remove=sponsor,selfpromo,interaction".into()),
+            _ => {}
+        }
+        args
+    }
+}
+
 pub fn default_fallback_formats() -> Vec<FormatOption> {
-    vec![
+    let mut formats = vec![
         FormatOption {
             format_id: "bestvideo+bestaudio/best".to_string(),
             ext: "mp4".to_string(),
@@ -357,7 +418,9 @@ pub fn default_fallback_formats() -> Vec<FormatOption> {
             has_audio: true,
             label: "Audio uniquement (MP3)".to_string(),
         },
-    ]
+    ];
+    formats.extend(other_audio_formats());
+    formats
 }
 
 /// Stage 4b: Traitement Streaming
@@ -372,7 +435,7 @@ pub async fn download_stream<F>(
     referrer: Option<&str>,
     user_agent: Option<&str>,
     cookies: Option<&str>,
-    download_subtitles: bool,
+    extras: Extras<'_>,
     bytes_per_second: u64,
     config: &OpenDmConfig,
     mut cancel_rx: watch::Receiver<bool>,
@@ -395,7 +458,7 @@ where
                 "referrer": referrer,
                 "user_agent": user_agent,
                 "cookies": cookies,
-                "download_subtitles": download_subtitles,
+                "download_subtitles": extras.subtitles.is_some(),
             }))
             .send()
             .await
@@ -428,7 +491,7 @@ where
         target_container,
         referrer,
         user_agent,
-        download_subtitles,
+        extras,
         ffmpeg: ffmpeg.is_file().then_some(ffmpeg.as_path()),
     };
 
@@ -552,12 +615,22 @@ mod curate_tests {
 
         let out = curate_formats(&raw);
         let labels: Vec<&str> = out.iter().map(|f| f.label.as_str()).collect();
-        assert_eq!(out.len(), 3, "{labels:?}");
+        assert_eq!(out.len(), 6, "{labels:?}");
         assert!(labels[0].starts_with("MP4 • qualité 720p HD"));
         assert!(labels[1].starts_with("MP4 • qualité 360p"));
         assert!(labels[2].starts_with("MP3 • audio seul"));
         assert!(out[0].format_id.contains("height=720"));
         assert_eq!(out[0].filesize_approx, Some(43_000_000));
+    }
+
+    #[test]
+    fn extras_match_the_container() {
+        let all = Extras { subtitles: Some("fr.*, en.*"), chapters: true, sponsorblock: Some("remove") };
+        assert_eq!(all.args("mp4"), ["--embed-subs", "--sub-langs=fr.*,en.*,-live_chat", "--embed-chapters",
+                                     "--sponsorblock-remove=sponsor,selfpromo,interaction"]);
+        assert!(!all.args("mp3").iter().any(|a| a.contains("sub")));
+        assert!(all.args("ts").is_empty());
+        assert!(Extras::default().args("mp4").is_empty());
     }
 
     #[test]
@@ -620,7 +693,7 @@ struct YtDlpJob<'a> {
     target_container: Option<&'a str>,
     referrer: Option<&'a str>,
     user_agent: Option<&'a str>,
-    download_subtitles: bool,
+    extras: Extras<'a>,
     ffmpeg: Option<&'a Path>,
 }
 
@@ -650,7 +723,7 @@ impl YtDlpJob<'_> {
         }
         cmd.arg("--abort-on-unavailable-fragments");
         let container = self.target_container.unwrap_or("").to_ascii_lowercase();
-        let staged = matches!(container.as_str(), "mp4" | "webm" | "mkv" | "ts");
+        let staged = matches!(container.as_str(), "mp4" | "webm" | "mkv" | "ts" | "mp3" | "m4a" | "opus" | "flac");
         // Never feed fragments from a previous URL or rendition to a new download.
         use sha2::{Digest, Sha256};
         let identity = format!("{:x}", Sha256::digest(format!("{}\n{}\n{}", self.url, self.fmt, container)));
@@ -673,9 +746,7 @@ impl YtDlpJob<'_> {
         if let Some(c) = cookies {
             cmd.args(["--add-header", &format!("Cookie:{c}")]);
         }
-        if self.download_subtitles {
-            cmd.args(["--write-subs", "--sub-langs", "all", "--embed-subs"]);
-        }
+        cmd.args(self.extras.args(&container));
         if let Some(ffmpeg) = self.ffmpeg {
             cmd.arg("--ffmpeg-location").arg(ffmpeg);
         }

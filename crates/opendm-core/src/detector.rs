@@ -99,6 +99,31 @@ fn probe_cache_key(url: &Url) -> String {
     u.to_string()
 }
 
+/// Type supposé d'après l'adresse seule, sans requête.
+pub fn guess_type(url: &str) -> ContentType {
+    if crate::torrent::is_torrent_url(url) {
+        return ContentType::Torrent;
+    }
+    let Ok(parsed) = Url::parse(url) else { return ContentType::StandardFile };
+    let path = parsed.path().to_lowercase();
+    if path.ends_with(".m3u8") || path.ends_with(".mpd") || is_streaming_site(&parsed) {
+        ContentType::StreamingVideo
+    } else {
+        ContentType::StandardFile
+    }
+}
+
+pub fn is_streaming_site(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or("").to_lowercase();
+    STREAMING_DOMAINS.iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// Nom de fichier tiré de l'adresse, pour une tâche ajoutée sans analyse.
+pub fn filename_from_url(url: &str) -> String {
+    Url::parse(url).map(|u| infer_filename_from_url(&u, "telechargement"))
+        .unwrap_or_else(|_| "telechargement".into())
+}
+
 /// Stage 3: Type de Contenu
 /// Determines whether a URL is a StandardFile (direct HTTP/HTTPS) or StreamingVideo (HLS/DASH/YouTube/etc.)
 pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) -> Result<ProbeResult> {
@@ -115,13 +140,10 @@ pub async fn probe_url_with(
     user_agent: Option<&str>,
 ) -> Result<ProbeResult> {
     let parsed = Url::parse(url_str)?;
-    let host = parsed.host_str().unwrap_or("").to_lowercase();
     let path_lower = parsed.path().to_lowercase();
 
     let is_manifest = path_lower.ends_with(".m3u8") || path_lower.ends_with(".mpd");
-    let is_streaming_domain = STREAMING_DOMAINS
-        .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")));
+    let is_streaming_domain = is_streaming_site(&parsed);
 
     if is_manifest || is_streaming_domain {
         let key = probe_cache_key(&parsed);
@@ -154,6 +176,8 @@ pub async fn probe_url_with(
             thumbnail: None,
             duration_seconds: None,
             formats: streaming::default_fallback_formats(),
+            files: vec![],
+            deferred: None,
         });
     }
 
@@ -239,6 +263,8 @@ pub async fn probe_url_with(
         thumbnail: None,
         duration_seconds: None,
         formats: vec![],
+        files: vec![],
+        deferred: None,
     })
 }
 
@@ -269,7 +295,7 @@ pub fn categorize_filename(filename: &str, content_type: &ContentType) -> FileCa
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "epub" => {
             FileCategory::Documents
         }
-        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" => FileCategory::Compressed,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" | "iso" => FileCategory::Compressed,
         _ => FileCategory::Other,
     }
 }

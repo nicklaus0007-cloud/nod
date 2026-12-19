@@ -17,6 +17,7 @@ import type {
   OpenDmConfig,
   PendingIntercept,
 } from "../types";
+import { ExtrasPicker, NO_EXTRAS, TorrentFiles, type Extras } from "./options";
 
 /**
  * Fenêtre autonome « Info sur le fichier téléchargé » (façon IDM).
@@ -165,7 +166,12 @@ const S = {
     flexWrap: "wrap" as const,
     justifyContent: "flex-end",
     gap: 8,
-    marginTop: "auto",
+    // Toujours visibles, même si le contenu dépasse la fenêtre.
+    position: "sticky" as const,
+    bottom: -14,
+    margin: "auto -16px -14px",
+    padding: "8px 16px 14px",
+    background: "var(--bg)",
   },
   kv: {
     display: "grid",
@@ -194,6 +200,8 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
   const [task, setTask] = useState<DownloadTask | null>(null);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const userEditedPath = useRef(false);
+  const [extras, setExtras] = useState<Extras>(NO_EXTRAS);
+  const [files, setFiles] = useState<Set<number>>(new Set());
 
   // Thème identique à la fenêtre principale.
   useEffect(() => {
@@ -219,6 +227,12 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
           await api.closeSelf();
           return;
         }
+        setExtras({
+          download_subtitles: Boolean(ic.download_subtitles),
+          embed_chapters: Boolean(ic.embed_chapters),
+          sponsorblock: ic.sponsorblock || undefined,
+        });
+        setFiles(new Set((ic.probe.files ?? []).map((f) => f.index)));
         const container = ic.target_container || undefined;
         // Firefox peut transmettre un chemin complet : on ne garde que le nom.
         const rawName = splitPath(ic.filename || ic.probe.filename || "telechargement").name;
@@ -231,6 +245,23 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         setCategory(cat);
         setSavePath(joinPath(cfg.category_dirs?.[cat] || cfg.download_dir, name));
         setPhase("info");
+        // Lien magnet : son contenu est demandé aux autres utilisateurs du torrent.
+        if (ic.probe.content_type === "torrent" && !ic.probe.files?.length) {
+          try {
+            const probe = await api.probeUrl(ic.url);
+            const all = probe.files ?? [];
+            const main = all.reduce((a, b) => (b.size > a.size ? b : a), all[0]);
+            const kind: Cat = EXT_CAT[extOf(main?.path ?? "")] ?? "other";
+            setFiles(new Set(all.map((f) => f.index)));
+            setIntercept({ ...ic, probe });
+            setCategory(kind);
+            if (!userEditedPath.current) {
+              setSavePath(joinPath(cfg.category_dirs?.[kind] || cfg.download_dir, probe.filename));
+            }
+          } catch (e) {
+            setError(String(e));
+          }
+        }
       } catch (e) {
         setError(String(e));
         setPhase("failed");
@@ -260,10 +291,13 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
 
   const selectedFormat = useMemo(() => {
     if (!intercept?.format_id) return null;
-    return intercept.probe.formats.find((f) => f.format_id === intercept.format_id) ?? null;
+    const same = intercept.probe.formats.filter((f) => f.format_id === intercept.format_id);
+    return same.find((f) => f.ext === intercept.target_container) ?? same[0] ?? null;
   }, [intercept]);
 
   const estimatedSize = selectedFormat?.filesize_approx ?? intercept?.probe.total_bytes ?? null;
+  const torrent = intercept?.probe.content_type === "torrent";
+  const searching = Boolean(torrent && !intercept?.probe.files?.length);
   const qualityLabel = selectedFormat?.label?.replace(/\s*\(~[^)]*\)\s*$/, "") ?? null;
 
   const start = async (later: boolean) => {
@@ -285,7 +319,8 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         setConfig(next);
       }
       const created = await api.startDownload({
-        url: intercept.url,
+        // Un torrent est déjà analysé : son lien magnet suffit.
+        url: torrent ? intercept.probe.url : intercept.url,
         filename: name,
         output_dir: dir,
         format_id: intercept.format_id ?? undefined,
@@ -295,6 +330,8 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         cookies: intercept.cookies ?? undefined,
         page_url: intercept.page_url ?? undefined,
         start_paused: later,
+        ...(intercept.probe.content_type === "streaming_video" ? extras : {}),
+        torrent_files: torrent ? [...files] : undefined,
       });
       api.forgetIntercept(interceptId).catch(() => {});
       if (later) {
@@ -432,7 +469,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
           start(false);
         }}
       >
-        <div style={{ display: "flex", gap: 12, flex: 1, minHeight: "fit-content" }}>
+        <div style={{ display: "flex", gap: 12, flex: "1 0 auto" }}>
           <div style={{ ...S.grid, flex: 1, alignContent: "start" }}>
             <label style={S.label}>URL</label>
             <input className="input" style={S.input} value={intercept.url} readOnly title={intercept.url} />
@@ -482,18 +519,22 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
               </span>
             </label>
 
-            <label style={S.label}>Description</label>
-            <input
-              className="input"
-              style={S.input}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
+            {!torrent && <>
+              <label style={S.label}>Description</label>
+              <input
+                className="input"
+                style={S.input}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </>}
           </div>
 
           <div style={S.side}>
             <CatIcon cat={category} size={44} />
-            <div style={{ fontWeight: 600 }}>{formatBytes(estimatedSize)}</div>
+            <div style={{ fontWeight: 600 }}>{formatBytes(torrent && files.size
+              ? intercept.probe.files?.reduce((sum, f) => sum + (files.has(f.index) ? f.size : 0), 0)
+              : estimatedSize)}</div>
             {qualityLabel && (
               <div style={{ ...S.muted, fontSize: 11 }} title={qualityLabel}>
                 {qualityLabel}
@@ -502,13 +543,26 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
           </div>
         </div>
 
+        {intercept.probe.content_type === "streaming_video" && (
+          <ExtrasPicker value={extras} onChange={setExtras}
+            audio={["mp3", "m4a", "opus", "flac"].includes(intercept.target_container ?? "")} />
+        )}
+        {torrent && Boolean(intercept.probe.files?.length) && (
+          <TorrentFiles files={intercept.probe.files!} selected={files} onChange={setFiles} />
+        )}
+        {searching && !error && (
+          <small style={S.muted} role="status">
+            Recherche du contenu du torrent… Cela peut prendre deux minutes.
+          </small>
+        )}
+
         {error && <div className="error-box">{error}</div>}
 
         <div style={S.buttons}>
-          <button type="button" className="btn" disabled={busy} onClick={() => start(true)}>
+          <button type="button" className="btn" disabled={busy || searching || (torrent && !files.size)} onClick={() => start(true)}>
             Télécharger plus tard
           </button>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
+          <button type="submit" className="btn btn-primary" disabled={busy || searching || (torrent && !files.size)}>
             {busy ? "Démarrage…" : "Démarrer le téléchargement"}
           </button>
           <button type="button" className="btn" onClick={cancel}>

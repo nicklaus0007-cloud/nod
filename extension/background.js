@@ -34,20 +34,92 @@ ext.runtime.onInstalled.addListener(({ reason }) => {
     overlayPosition: "top-right",
     overlayRememberPosition: true,
   });
-  ext.contextMenus.create({
-    id: "opendm-download-target",
-    title: "Télécharger avec NOD",
-    contexts: ["link", "video", "audio", "page"],
+  // Après une mise à jour, les anciennes entrées existent encore.
+  ext.contextMenus.removeAll().then(() => {
+    const all = ["page", "link", "image", "video", "audio", "selection"];
+    ext.contextMenus.create({
+      id: "opendm-download-target",
+      title: "Télécharger avec NOD",
+      contexts: ["link", "video", "audio", "image", "page"],
+    });
+    ext.contextMenus.create({
+      id: "nod-page-links",
+      title: "Liens, images et vidéos de la page avec NOD…",
+      contexts: all,
+    });
+    ext.contextMenus.create({
+      id: "nod-playlist",
+      title: "Toute la playlist ou la chaîne avec NOD…",
+      contexts: all,
+      documentUrlPatterns: ["*://*.youtube.com/*", "*://*.soundcloud.com/*", "*://*.vimeo.com/*",
+        "*://*.dailymotion.com/*", "*://*.twitch.tv/*"],
+    });
   });
 });
 
 ext.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === "nod-page-links" || info.menuItemId === "nod-playlist") {
+    sendBatch(tab, info.menuItemId === "nod-playlist" ? "playlist" : "links").catch(() => warn(tab?.id));
+    return;
+  }
   if (info.menuItemId !== "opendm-download-target") return;
   const targetUrl = info.linkUrl || info.srcUrl || info.pageUrl || tab?.url;
   if (targetUrl) {
-    sendToOpenDm({ url: targetUrl });
+    const page = info.pageUrl || tab?.url;
+    sendToOpenDm({ url: targetUrl, referrer: page, page_url: page, user_agent: navigator.userAgent })
+      .catch(() => warn(tab?.id));
   }
 });
+
+// NOD fermé ou page illisible : un « ! » s'affiche quelques secondes sur l'icône.
+function warn(tabId) {
+  const set = (text) => Promise.resolve(ext.action?.setBadgeText({ text, tabId })).catch(() => {});
+  set("!");
+  setTimeout(() => set(""), 5000);
+}
+
+// Liste à choisir dans NOD : playlist entière, ou liens relevés dans la page.
+async function sendBatch(tab, kind) {
+  if (!/^https?:/i.test(tab?.url || "")) throw new Error("Page non prise en charge");
+  const found = kind === "links"
+    ? await ext.tabs.sendMessage(tab.id, { type: "COLLECT_LINKS" }, { frameId: 0 })
+    : { title: "", items: [] };
+  if (!found || (kind === "links" && !found.items.length)) throw new Error("Aucun lien dans cette page");
+  const res = await fetch(`${OPENDM_URL}/api/batch/prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      kind,
+      url: tab.url,
+      title: cleanTitle(found.title),
+      items: found.items,
+      user_agent: navigator.userAgent,
+      cookies: kind === "links" ? await getCookieHeader(tab.url) : undefined,
+    }),
+  });
+  if (!res.ok) throw new Error(`NOD HTTP ${res.status}`);
+}
+
+// Taille annoncée par le serveur : Firefox ne la donne pas toujours au début d'un téléchargement.
+const announcedSizes = new Map();
+
+function rememberSize(details) {
+  if (!["main_frame", "sub_frame", "other"].includes(details.type)) return;
+  const size = Number((details.responseHeaders || [])
+    .find((h) => h.name.toLowerCase() === "content-length")?.value);
+  if (!(size > 0)) return;
+  announcedSizes.delete(details.url);
+  announcedSizes.set(details.url, size);
+  if (announcedSizes.size > 50) announcedSizes.delete(announcedSizes.keys().next().value);
+}
+
+function sizeOf(item) {
+  return [item.fileSize, item.totalBytes, announcedSizes.get(item.finalUrl), announcedSizes.get(item.url)]
+    .find((n) => n > 0);
+}
+
+// Clic avec la touche Alt : ce téléchargement reste dans le navigateur.
+let altUntil = 0;
 
 // Repère les flux audio / vidéo lus par la page (HLS .m3u8, DASH .mpd, fichiers directs).
 // Beaucoup de lecteurs servent la vidéo depuis une adresse sans extension
@@ -169,6 +241,7 @@ ext.webRequest.onBeforeRequest.addListener(
 ext.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.tabId < 0) return;
+    if (details.statusCode === 200 && details.method !== "HEAD") rememberSize(details);
     if (![200, 206].includes(details.statusCode) || details.method === "HEAD") return;
     const ct = (
       (details.responseHeaders || []).find((h) => h.name.toLowerCase() === "content-type")
@@ -212,7 +285,7 @@ ext.downloads.onCreated.addListener(async (item) => {
     "autoIntercept",
     "interceptExtensions", "excludedHosts", "bypassUntil",
   ]);
-  if (!autoIntercept || bypassUntil > Date.now()) return;
+  if (!autoIntercept || bypassUntil > Date.now() || altUntil > Date.now()) return;
   // Match exact hosts, including the referring page when available.
   for (const address of [item.url, item.finalUrl, item.referrer]) {
     if (!address) continue;
@@ -226,10 +299,12 @@ ext.downloads.onCreated.addListener(async (item) => {
   if (!healthy) return;
 
   let allowed = interceptExtensions || DEFAULT_EXTENSIONS;
+  let minimum = 0;
   try {
     const cfgRes = await fetch(`${OPENDM_URL}/api/config`);
     if (cfgRes.ok) {
       const cfg = await cfgRes.json();
+      minimum = (Number(cfg.intercept_min_kb) || 0) * 1024;
       if (Array.isArray(cfg.intercept_extensions)) {
         allowed = cfg.intercept_extensions.map((s) => s.toLowerCase());
         await ext.storage.local.set({ interceptExtensions: allowed });
@@ -240,6 +315,8 @@ ext.downloads.onCreated.addListener(async (item) => {
   }
 
   if (!matchesInterceptExtension(item, allowed)) return;
+  // Petit fichier laissé au navigateur ; une taille inconnue est confiée à NOD.
+  if (minimum && sizeOf(item) < minimum) return;
 
     try {
       await sendToOpenDm({
@@ -263,6 +340,17 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       ? choices(msg.tabId, state).then(groups => ({ok: true, groups}))
       : renew(msg.tabId, state, msg).then(ok => ({ok}));
     action.then(sendResponse).catch(() => sendResponse({ok: false}));
+    return true;
+  }
+  if (msg.type === "ALT_CLICK") {
+    altUntil = Date.now() + 5000;
+    return false;
+  }
+  if (msg.type === "SEND_BATCH") {
+    const source = sender?.tab ? Promise.resolve(sender.tab) : ext.tabs.get(msg.tabId);
+    source.then((tab) => sendBatch(tab, msg.kind))
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
   if (msg.type === "MEDIA_CANDIDATE") {
@@ -323,6 +411,9 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       filename,
       format_id: msg.format_id,
       target_container: msg.target_container,
+      download_subtitles: Boolean(msg.download_subtitles),
+      embed_chapters: Boolean(msg.embed_chapters),
+      sponsorblock: msg.sponsorblock || undefined,
       referrer: msg.referrer || sender?.tab?.url,
       user_agent: msg.user_agent || navigator.userAgent,
     })

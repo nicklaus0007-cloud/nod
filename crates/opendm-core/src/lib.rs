@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod collect;
 pub mod config;
 pub mod detector;
 pub mod downloader;
@@ -11,12 +12,14 @@ mod queue;
 pub mod schedule;
 pub mod streaming;
 pub mod tools;
+pub mod torrent;
+pub mod updates;
 
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use history::HistoryStore;
 use models::{RefreshRequest, 
-    ContentType, DownloadStage, DownloadTask, OpenDmConfig, PendingIntercept, ProbeResult,
+    ContentType, DownloadStage, DownloadTask, OpenDmConfig, PendingBatch, PendingIntercept, ProbeResult,
     StartDownloadRequest, ToolStatus,
 };
 use reqwest::Client;
@@ -39,6 +42,11 @@ pub struct OpenDmEngine {
     video_limits: Arc<RwLock<()>>,
     config_updates: Arc<tokio::sync::Mutex<()>>,
     queue: Arc<queue::Queue>,
+    torrents: Arc<torrent::Torrents>,
+    grabs: Arc<std::sync::Mutex<HashMap<Uuid, collect::Grab>>>,
+    pending_batches: Arc<RwLock<VecDeque<PendingBatch>>>,
+    new_batch: Arc<std::sync::atomic::AtomicBool>,
+    tool_updates: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl OpenDmEngine {
@@ -94,10 +102,11 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.3.6 (New Open Download)")
+            .user_agent("NOD/0.6.0 (New Open Download)")
             .build()?;
 
         let queue = Arc::new(queue::Queue::new(cfg.max_concurrent_downloads));
+        let data = data_dir.unwrap_or_else(config::data_dir);
 
         let engine = Self {
             client,
@@ -111,6 +120,11 @@ impl OpenDmEngine {
             pending_intercepts: Arc::new(RwLock::new(VecDeque::new())),
             history,
             queue,
+            torrents: Arc::new(torrent::Torrents::new(data.join("torrents"))),
+            grabs: Default::default(),
+            pending_batches: Default::default(),
+            new_batch: Default::default(),
+            tool_updates: Default::default(),
         };
 
         // Window boundaries must still be enforced while a slow probe is in flight.
@@ -210,8 +224,129 @@ impl OpenDmEngine {
 
     /// Stage 3: Type de Contenu (Probe URL before starting)
     pub async fn probe(&self, url: &str) -> Result<ProbeResult> {
+        self.analyze(url, None, None, None).await
+    }
+
+    /// Analyse commune : torrent, flux vidéo ou fichier ordinaire.
+    async fn analyze(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        user_agent: Option<&str>,
+        cookies: Option<&str>,
+    ) -> Result<ProbeResult> {
+        if torrent::is_torrent_url(url) {
+            return self.probe_torrent(url, referer, user_agent, cookies).await;
+        }
         let cfg = self.config.read().await.clone();
-        detector::probe_url(&self.client, url, &cfg).await
+        let probe = detector::probe_url_with(&self.client, url, &cfg, referer, user_agent).await?;
+        if probe.mime_type.as_deref() == Some("application/x-bittorrent") {
+            return self.probe_torrent(url, referer, user_agent, cookies).await;
+        }
+        Ok(probe)
+    }
+
+    async fn probe_torrent(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        user_agent: Option<&str>,
+        cookies: Option<&str>,
+    ) -> Result<ProbeResult> {
+        use reqwest::header;
+        if is_magnet(url) {
+            return self.torrents.probe(torrent::TorrentSource::Magnet(url.trim().to_string())).await;
+        }
+        let mut request = self.client.get(url);
+        for (name, value) in [(header::REFERER, referer), (header::USER_AGENT, user_agent), (header::COOKIE, cookies)] {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                request = request.header(name, value);
+            }
+        }
+        let mut answer = request.send().await?.error_for_status()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = answer.chunk().await? {
+            bytes.extend_from_slice(&chunk);
+            anyhow::ensure!(bytes.len() <= 16 * 1024 * 1024, "Fichier .torrent trop volumineux");
+        }
+        self.import_torrent(bytes).await
+    }
+
+    /// Contenu d'un fichier .torrent (glissé dans la fenêtre ou ouvert avec NOD).
+    pub async fn import_torrent(&self, bytes: Vec<u8>) -> Result<ProbeResult> {
+        self.torrents.probe(torrent::TorrentSource::Bytes(bytes)).await
+    }
+
+    /// Vidéos d'une playlist ou d'une chaîne.
+    pub async fn collect_playlist(&self, url: &str) -> Result<collect::Collection> {
+        let cfg = self.config.read().await.clone();
+        collect::playlist(url, &cfg).await
+    }
+
+    /// Lance l'exploration d'une page ou d'un site, suivie avec `grab_state`.
+    pub fn start_grab(&self, options: collect::GrabOptions) -> Uuid {
+        let id = Uuid::new_v4();
+        let grab = collect::Grab::default();
+        let mut grabs = self.grabs.lock().unwrap();
+        grabs.retain(|_, g| !g.state.lock().unwrap().done);
+        grabs.insert(id, grab.clone());
+        tokio::spawn(grab.run(self.client.clone(), options));
+        id
+    }
+
+    pub fn grab_state(&self, id: Uuid) -> Option<collect::GrabState> {
+        let grab = self.grabs.lock().unwrap().get(&id).cloned()?;
+        let state = grab.state.lock().unwrap().clone();
+        Some(state)
+    }
+
+    pub fn stop_grab(&self, id: Uuid) {
+        if let Some(grab) = self.grabs.lock().unwrap().get(&id) {
+            grab.stop();
+        }
+    }
+
+    /// Liste envoyée par l'extension (playlist ou liens de la page).
+    pub async fn push_batch(&self, mut batch: PendingBatch) -> Result<()> {
+        anyhow::ensure!(matches!(batch.kind.as_str(), "playlist" | "links"), "Type de liste inconnu");
+        batch.items.retain(|i| ["http://", "https://", "magnet:?"].iter().any(|p| i.url.starts_with(p)));
+        batch.items.truncate(5000);
+        for item in &mut batch.items {
+            if let Ok(url) = url::Url::parse(&item.url) {
+                let kind = collect::kind_of(&url);
+                if kind != "page" || item.kind.is_empty() {
+                    item.kind = kind.into();
+                }
+            }
+        }
+        let mut batches = self.pending_batches.write().await;
+        batches.truncate(4);
+        batches.push_back(batch);
+        self.new_batch.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Vrai une seule fois après l'arrivée d'une liste.
+    pub fn has_new_batch(&self) -> bool {
+        self.new_batch.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub async fn take_batch(&self) -> Option<PendingBatch> {
+        self.pending_batches.write().await.pop_front()
+    }
+
+    /// Met à jour yt-dlp et FFmpeg, puis relit leur état.
+    pub async fn update_tools(&self) -> updates::ToolUpdate {
+        let _one = self.tool_updates.lock().await;
+        let cfg = self.config.read().await.clone();
+        let status = self.tool_status.read().await.clone();
+        let report = updates::update_tools(&self.client, &cfg, &status).await;
+        if report.changed {
+            if let Ok(tools) = config::initialize_environment(&cfg).await {
+                *self.tool_status.write().await = tools;
+            }
+        }
+        report
     }
 
     /// Analyse avec le Referer / User-Agent du navigateur.
@@ -221,8 +356,7 @@ impl OpenDmEngine {
         referer: Option<&str>,
         user_agent: Option<&str>,
     ) -> Result<ProbeResult> {
-        let cfg = self.config.read().await.clone();
-        detector::probe_url_with(&self.client, url, &cfg, referer, user_agent).await
+        self.analyze(url, referer, user_agent, None).await
     }
 
     /// Queues an intercepted URL from the browser extension so the UI opens Step 2 ("Info sur fichier téléchargé").
@@ -230,20 +364,25 @@ impl OpenDmEngine {
         &self,
         req: StartDownloadRequest,
     ) -> Result<PendingIntercept> {
-        let cfg = self.config.read().await.clone();
-        let probe = detector::probe_url_with(
-            &self.client,
-            &req.url,
-            &cfg,
-            req.referrer.as_deref(),
-            req.user_agent.as_deref(),
-        )
-        .await?;
+        // Un lien magnet peut demander une minute de recherche : la fenêtre s'ouvre tout de suite.
+        let probe = if is_magnet(&req.url) {
+            unprobed(&req.url, ContentType::Torrent, magnet_name(&req.url))
+        } else {
+            self.analyze(
+                &req.url,
+                req.referrer.as_deref(),
+                req.user_agent.as_deref(),
+                req.cookies.as_deref(),
+            )
+            .await?
+        };
         let cookies = streaming::cookies_for_url(&req.url, req.cookies.as_deref());
         let item = PendingIntercept {
             id: Uuid::new_v4(),
             url: req.url,
-            filename: req.filename.or_else(|| Some(probe.filename.clone())),
+            // Le nom d'un fichier .torrent n'est pas celui de son contenu.
+            filename: req.filename.filter(|_| probe.content_type != ContentType::Torrent)
+                .or_else(|| Some(probe.filename.clone())),
             format_id: req.format_id,
             target_container: req.target_container,
             referrer: req.referrer,
@@ -252,6 +391,9 @@ impl OpenDmEngine {
             probe,
             created_at: Utc::now(),
             page_url: req.page_url,
+            download_subtitles: req.download_subtitles,
+            embed_chapters: req.embed_chapters,
+            sponsorblock: req.sponsorblock,
         };
         self.pending_intercepts.write().await.push_back(item.clone());
         Ok(item)
@@ -279,17 +421,26 @@ impl OpenDmEngine {
             anyhow::ensure!(req.scheduled_at.is_none(), "Choisissez un créneau ou une date unique");
         }
         let cfg = self.config.read().await.clone();
-        let probe = {
-            let cfg = self.config.read().await.clone();
-            detector::probe_url_with(
-                &self.client,
+        if let Some(mode) = &req.sponsorblock {
+            anyhow::ensure!(matches!(mode.as_str(), "mark" | "remove"), "Option SponsorBlock inconnue");
+        }
+        let probe = if req.deferred {
+            url::Url::parse(&req.url)?;
+            let kind = req.content_type.clone().unwrap_or_else(|| detector::guess_type(&req.url));
+            let mut probe = unprobed(&req.url, kind, detector::filename_from_url(&req.url));
+            probe.deferred = Some(models::Deferred { rename: req.filename.is_none() });
+            probe
+        } else {
+            self.analyze(
                 &req.url,
-                &cfg,
                 req.referrer.as_deref(),
                 req.user_agent.as_deref(),
+                req.cookies.as_deref(),
             )
             .await?
         };
+        // Un torrent est toujours conservé sous forme de lien magnet.
+        let url = if probe.content_type == ContentType::Torrent { probe.url.clone() } else { req.url.clone() };
 
         let raw_filename = req.filename.unwrap_or_else(|| probe.filename.clone());
         let filename = detector::sanitize_filename(&adjust_extension_if_needed(&raw_filename, req.target_container.as_deref()));
@@ -312,7 +463,7 @@ impl OpenDmEngine {
         });
         let filename = output_path.file_name().and_then(|s| s.to_str())
             .unwrap_or(&filename).to_owned();
-        let category = detector::categorize_filename(&filename, &probe.content_type);
+        let category = category_of(&filename, &probe);
         let segments = req.segments.unwrap_or(cfg.default_segments).clamp(1, 32);
 
         let is_scheduled = req.window.as_ref().is_some_and(|w| !w.open()) || req
@@ -335,7 +486,7 @@ impl OpenDmEngine {
             window: req.window,
             priority: req.priority,
             id,
-            url: req.url.clone(),
+            url,
             filename,
             output_path: output_path.to_string_lossy().to_string(),
             content_type: probe.content_type.clone(),
@@ -361,6 +512,9 @@ impl OpenDmEngine {
             updated_at: now,
             page_url: req.page_url.clone(),
             needs_refresh: false,
+            embed_chapters: req.embed_chapters,
+            sponsorblock: req.sponsorblock,
+            torrent_files: req.torrent_files,
         };
 
         tasks.insert(id, task.clone());
@@ -383,8 +537,8 @@ impl OpenDmEngine {
     async fn enqueue_and_run(
         &self,
         id: Uuid,
-        probe: ProbeResult,
-        output_path: PathBuf,
+        mut probe: ProbeResult,
+        mut output_path: PathBuf,
         mut cancel_rx: watch::Receiver<bool>,
     ) {
         let Some(task) = self.get_task(id).await else { return };
@@ -396,9 +550,72 @@ impl OpenDmEngine {
             return;
         }
 
+        // Tâche ajoutée sans analyse : on la fait maintenant, sauf pour une vidéo déjà nommée.
+        if let Some(deferred) = probe.deferred {
+            if deferred.rename || probe.content_type != ContentType::StreamingVideo {
+                self.set_stage(id, DownloadStage::DetectingContent).await;
+                let found = tokio::select! {
+                    _ = cancel_rx.changed() => return,
+                    found = self.analyze(
+                        &task.url,
+                        task.referrer.as_deref(),
+                        task.user_agent.as_deref(),
+                        task.cookies.as_deref(),
+                    ) => found,
+                };
+                let applied = match found {
+                    Ok(found) => self.apply_probe(id, &found, deferred.rename).await.map(|path| (found, path)),
+                    Err(e) => Err(e),
+                };
+                match applied {
+                    Ok((found, path)) => (probe, output_path) = (found, path),
+                    Err(e) => {
+                        if !self.is_paused_or_canceled(id).await {
+                            self.fail_task(id, e.to_string()).await;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
         self.run_pipeline(id, probe, output_path, cancel_rx.clone()).await;
         drop(cancel_rx);
         drop(permit);
+    }
+
+    /// Complète une tâche avec son analyse, et corrige son nom s'il venait de l'adresse.
+    async fn apply_probe(&self, id: Uuid, probe: &ProbeResult, rename: bool) -> Result<PathBuf> {
+        let mut tasks = self.tasks.write().await;
+        let task = tasks.get(&id).ok_or_else(|| anyhow!("Tâche supprimée"))?;
+        let mut path = PathBuf::from(&task.output_path);
+        if rename {
+            let wanted = detector::sanitize_filename(
+                &adjust_extension_if_needed(&probe.filename, task.target_container.as_deref()));
+            let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+            if !wanted.trim_matches([' ', '.']).is_empty() && wanted != task.filename {
+                path = postprocess::available_output_path(&dir, &wanted, |p| {
+                    tasks.values().any(|t| t.id != id
+                        && !matches!(t.stage, DownloadStage::Completed | DownloadStage::Canceled)
+                        && t.output_path.eq_ignore_ascii_case(p.to_string_lossy().as_ref()))
+                });
+            }
+        }
+        let task = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche supprimée"))?;
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            task.filename = name.to_string();
+        }
+        task.output_path = path.to_string_lossy().to_string();
+        if probe.content_type == ContentType::Torrent {
+            task.url = probe.url.clone();
+        }
+        task.content_type = probe.content_type.clone();
+        task.category = category_of(&task.filename, probe);
+        task.total_bytes = probe.total_bytes;
+        task.supports_ranges = probe.supports_ranges;
+        task.updated_at = Utc::now();
+        let _ = self.history.upsert(task);
+        Ok(path)
     }
 
     async fn run_pipeline(
@@ -486,7 +703,11 @@ impl OpenDmEngine {
                     task_snapshot.referrer.as_deref(),
                     task_snapshot.user_agent.as_deref(),
                     task_snapshot.cookies.as_deref(),
-                    task_snapshot.download_subtitles,
+                    streaming::Extras {
+                        subtitles: task_snapshot.download_subtitles.then_some(cfg.subtitle_langs.as_str()),
+                        chapters: task_snapshot.embed_chapters,
+                        sponsorblock: task_snapshot.sponsorblock.as_deref(),
+                    },
                     share.bytes_per_second,
                     &cfg,
                     cancel_rx,
@@ -520,6 +741,38 @@ impl OpenDmEngine {
                         }
                         self.fail_task(id, e.to_string()).await;
                     }
+                }
+            }
+            ContentType::Torrent => {
+                self.set_stage(id, DownloadStage::DownloadingFile).await;
+                let work = torrent_work_dir(id, &output_path);
+                let limits = torrent::Limits {
+                    download_bps: cfg.bandwidth_limit_kbps.unwrap_or(0) * 1024,
+                    upload_bps: cfg.torrent_upload_kbps * 1024,
+                };
+                let engine_cb = self.clone();
+                let result = self.torrents.download(
+                    &task_snapshot.url,
+                    &work,
+                    &output_path,
+                    task_snapshot.torrent_files.clone(),
+                    limits,
+                    cancel_rx,
+                    move |downloaded, total, speed| {
+                        let engine = engine_cb.clone();
+                        tokio::spawn(async move {
+                            engine.update_progress(id, downloaded, Some(total), speed, None).await;
+                        });
+                    },
+                ).await;
+                match result {
+                    Ok(size) => self.complete_task(id, size, None).await,
+                    // Tâche supprimée pendant le transfert : son dossier de travail ne sert plus.
+                    Err(_) if self.get_task(id).await.is_none() => {
+                        let _ = tokio::fs::remove_dir_all(&work).await;
+                    }
+                    Err(_) if self.is_paused_or_canceled(id).await => {}
+                    Err(e) => self.fail_task(id, e.to_string()).await,
                 }
             }
         }
@@ -605,17 +858,14 @@ impl OpenDmEngine {
             let canceled = *tx.borrow();
             if canceled { tx.closed().await; }
         }
-        let probe = {
-            let cfg = self.config.read().await.clone();
-            detector::probe_url_with(
-                &self.client,
+        let probe = self
+            .analyze(
                 &existing.url,
-                &cfg,
                 existing.referrer.as_deref(),
                 existing.user_agent.as_deref(),
+                existing.cookies.as_deref(),
             )
-            .await?
-        };
+            .await?;
         let output_path = PathBuf::from(&existing.output_path);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         {
@@ -699,8 +949,12 @@ impl OpenDmEngine {
         if let Some(tx) = self.cancel_tokens.write().await.remove(&id) {
             let _ = tx.send(true);
         }
-        self.tasks.write().await.remove(&id);
+        let removed = self.tasks.write().await.remove(&id);
         let _ = self.history.delete(id);
+        if let Some(task) = removed.filter(|t| t.content_type == ContentType::Torrent) {
+            // En cours, les fichiers sont encore ouverts : la fin du transfert s'en charge.
+            let _ = tokio::fs::remove_dir_all(torrent_work_dir(id, std::path::Path::new(&task.output_path))).await;
+        }
         Ok(())
     }
 
@@ -786,6 +1040,47 @@ impl OpenDmEngine {
         }
         self.cancel_tokens.write().await.remove(&id);
     }
+}
+
+/// Dossier privé d'un torrent incomplet, à côté de sa destination.
+fn torrent_work_dir(id: Uuid, output: &std::path::Path) -> PathBuf {
+    output.with_file_name(format!(".nod-{id}.torrent"))
+}
+
+fn is_magnet(url: &str) -> bool {
+    url.trim().get(..8).is_some_and(|p| p.eq_ignore_ascii_case("magnet:?"))
+}
+
+/// Nom annoncé par un lien magnet, avant de connaître son contenu.
+fn magnet_name(url: &str) -> String {
+    url::Url::parse(url).ok()
+        .and_then(|u| u.query_pairs().find(|(k, _)| k == "dn").map(|(_, v)| detector::sanitize_filename(&v)))
+        .filter(|n| !n.trim_matches([' ', '.']).is_empty())
+        .unwrap_or_else(|| "torrent".into())
+}
+
+fn unprobed(url: &str, content_type: ContentType, filename: String) -> ProbeResult {
+    ProbeResult {
+        url: url.to_string(),
+        filename,
+        content_type,
+        mime_type: None,
+        total_bytes: None,
+        supports_ranges: false,
+        validator: None,
+        title: None,
+        thumbnail: None,
+        duration_seconds: None,
+        formats: vec![],
+        files: vec![],
+        deferred: None,
+    }
+}
+
+/// Catégorie d'après le nom, ou d'après le plus gros fichier d'un torrent.
+fn category_of(filename: &str, probe: &ProbeResult) -> models::FileCategory {
+    let main = probe.files.iter().max_by_key(|f| f.size).map(|f| f.path.as_str());
+    detector::categorize_filename(main.unwrap_or(filename), &probe.content_type)
 }
 
 /// L'erreur vient-elle d'un lien expiré / refusé (à rafraîchir depuis la page d'origine) ?

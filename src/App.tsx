@@ -20,10 +20,12 @@ import {
   Clipboard,
   Smartphone,
   Lock,
+  Globe,
 } from "lucide-react";
 import { api, isDesktopApp } from "./api";
 import { BandwidthChart } from "./components/BandwidthChart";
 import { BatchDownloadModal } from "./components/BatchDownloadModal";
+import { CollectModal, type CollectMode } from "./components/CollectModal";
 import { MobileView } from "./components/MobileView";
 import { PrivateVaultModal } from "./components/PrivateVaultModal";
 import {
@@ -32,6 +34,10 @@ import {
 } from "./components/DownloadWorkflowModal";
 import { SettingsModal } from "./components/SettingsModal";
 import type {
+  AfterAll,
+  AfterAllState,
+  AppRelease,
+  PendingBatch,
   DownloadStage,
   DownloadTask,
   FileCategory,
@@ -107,6 +113,15 @@ function stageClass(stage: DownloadStage): string {
   return "active";
 }
 
+const AFTER_ALL: Record<AfterAll, string> = {
+  nothing: "À la fin : ne rien faire",
+  sleep: "À la fin : mettre en veille",
+  shutdown: "À la fin : éteindre le PC",
+  quit: "À la fin : quitter NOD",
+};
+
+const LINK = /(?:https?:\/\/|magnet:\?)[^\s"'<>]+/gi;
+
 export function App() {
   const [tasks, setTasks] = useState<DownloadTask[]>([]);
   const [category, setCategory] = useState<FileCategory>("all");
@@ -114,7 +129,13 @@ export function App() {
     step: WorkflowStep;
     taskId?: string | null;
     intercept?: import("./types").PendingIntercept | null;
+    url?: string;
   } | null>(null);
+  const [collect, setCollect] = useState<{ mode?: CollectMode; url?: string; batch?: PendingBatch } | null>(null);
+  const [batchText, setBatchText] = useState("");
+  const [afterAll, setAfterAll] = useState<AfterAllState>({ action: "nothing" });
+  const [release, setRelease] = useState<AppRelease | null>(null);
+  const [dropping, setDropping] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showBatch, setShowBatch] = useState(false);
   const [showVault, setShowVault] = useState(false);
@@ -221,6 +242,11 @@ export function App() {
       // Dans l'application de bureau, chaque capture ouvre sa propre fenêtre
       // « Info sur le fichier » (côté Rust) ; ici seulement en mode navigateur.
       const pending = isDesktopApp() ? null : await api.takePendingIntercept();
+      if (isDesktopApp()) {
+        setAfterAll(await api.getAfterAll());
+        const batch = await api.takeBatch();
+        if (batch) setCollect({ batch });
+      }
       if (pending) {
         setWorkflow({
           step: "confirm",
@@ -235,10 +261,59 @@ export function App() {
 
   useEffect(() => {
     api.getToolStatus().then(setTools).catch(() => {});
-    api.getConfig().then(setConfig).catch(() => {});
+    api.getConfig().then((cfg) => {
+      setConfig(cfg);
+      if (isDesktopApp() && cfg.auto_update_tools) {
+        api.checkAppUpdate().then(setRelease).catch(() => {});
+      }
+    }).catch(() => {});
     refresh();
     const timer = setInterval(refresh, 750);
     return () => clearInterval(timer);
+  }, []);
+
+  // Liens, fichiers .torrent ou listes .txt déposés dans la fenêtre.
+  useEffect(() => {
+    const wanted = (e: DragEvent) =>
+      [...(e.dataTransfer?.types ?? [])].some((t) => ["Files", "text/uri-list", "text/plain"].includes(t));
+    const over = (e: DragEvent) => {
+      if (!wanted(e)) return;
+      e.preventDefault(); // sinon la fenêtre ouvrirait le lien
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setDropping(true);
+    };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setDropping(false); };
+    const drop = async (e: DragEvent) => {
+      setDropping(false);
+      if (!wanted(e) || !e.dataTransfer) return;
+      // Un texte glissé dans un champ de saisie garde son effet habituel.
+      const field = (e.target as Element | null)?.closest?.("input, textarea");
+      if (field && !e.dataTransfer.files.length) return;
+      e.preventDefault();
+      let text = e.dataTransfer.getData("text/uri-list").replace(/^#.*$/gm, "") || e.dataTransfer.getData("text/plain");
+      try {
+        for (const file of [...e.dataTransfer.files]) {
+          if (/\.torrent$/i.test(file.name)) await api.importTorrent(new Uint8Array(await file.arrayBuffer()));
+          else if (/\.(txt|url|csv|html?)$/i.test(file.name) && file.size < 5e6) text += "\n" + (await file.text());
+        }
+      } catch (error) {
+        setQueueError("Torrent illisible : " + String(error));
+      }
+      const links = [...new Set(text.match(LINK) ?? [])];
+      if (links.length === 1) setWorkflow({ step: "select", taskId: null, url: links[0] });
+      else if (links.length) {
+        setBatchText(links.join("\n"));
+        setShowBatch(true);
+      }
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
   }, []);
 
   const [fileQueue, setFileQueue] = useState("");
@@ -360,6 +435,14 @@ export function App() {
             <ListPlus size={15} />
             Ajouter un lot
           </button>
+          {isDesktopApp() && <button
+            className="btn"
+            onClick={() => setCollect({})}
+            title="Playlist, chaîne, liens d’une page ou site complet"
+          >
+            <Globe size={15} />
+            Playlist ou site
+          </button>}
           <button
             className="btn btn-primary"
             onClick={() => setWorkflow({ step: "select", taskId: null })}
@@ -455,6 +538,14 @@ export function App() {
               {isDesktopApp() && <button className="btn btn-icon" title="Suivi flottant des transferts"
                 onClick={() => api.showMonitor().catch(() => setQueueError("Impossible d’ouvrir le suivi."))}>
                 <PictureInPicture2 size={16}/></button>}
+              {isDesktopApp() && <select aria-label="Action quand tout est terminé" value={afterAll.action}
+                onChange={(e) => {
+                  const action = e.target.value as AfterAll;
+                  setAfterAll({ action });
+                  api.setAfterAll(action).catch(() => setQueueError("Action de fin non enregistrée."));
+                }}>
+                {Object.entries(AFTER_ALL).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>}
               <button className="btn btn-icon" title="Liste compacte" aria-pressed={compact}
                 onClick={() => setCompact(!compact)}><ListFilter size={15}/></button>
             </div>
@@ -468,7 +559,7 @@ export function App() {
             <div className="empty-state">
               <img src="/nod.png" className="empty-logo" alt="" />
               <h1>{category === "all" ? "Prêt à télécharger" : "Aucun fichier dans cette catégorie"}</h1>
-              <p>Ajoutez un lien ou lancez un téléchargement depuis l’extension NOD dans Firefox.</p>
+              <p>Ajoutez ou déposez un lien ici, ou lancez un téléchargement depuis l’extension NOD.</p>
               <button className="btn btn-primary" onClick={() => setWorkflow({ step: "select", taskId: null })}>
                 <Plus size={16} /> Ajouter une URL
               </button>
@@ -627,10 +718,13 @@ export function App() {
       <footer className="statusbar">
         <div title={bridgeStatus}>
           {backendOnline
-            ? `NOD 0.3.6 · ${bridgeStatus || "Moteur prêt"} · ${config?.download_dir ?? "—"}`
+            ? `NOD 0.6.0 · ${bridgeStatus || "Moteur prêt"} · ${config?.download_dir ?? "—"}`
             : "NOD est hors ligne. Ouvrez l’application pour vous connecter."}
         </div>
         <div className="tool-pills">
+          {release && <button className="btn" onClick={() => setShowSettings(true)}>
+            NOD {release.version} disponible
+          </button>}
           <span
             className={tools?.yt_dlp_available ? "tool-ok" : "tool-missing"}
             title={tools?.yt_dlp_resolved_path ?? "Installez yt-dlp (winget install yt-dlp.yt-dlp) ou indiquez son chemin dans les paramètres"}
@@ -651,6 +745,8 @@ export function App() {
           initialStep={workflow.step}
           initialTaskId={workflow.taskId}
           initialIntercept={workflow.intercept}
+          initialUrl={workflow.url}
+          onCollect={(url) => { setWorkflow(null); setCollect({ mode: "playlist", url }); }}
           defaultDownloadDir={config?.download_dir ?? "./NOD"}
           defaultSegments={config?.default_segments ?? 8}
           onClose={() => setWorkflow(null)}
@@ -662,9 +758,37 @@ export function App() {
         <BatchDownloadModal
           defaultDownloadDir={config?.download_dir ?? "./NOD"}
           defaultSegments={config?.default_segments ?? 8}
-          onClose={() => setShowBatch(false)}
+          initialText={batchText}
+          onClose={() => { setShowBatch(false); setBatchText(""); }}
           onBatchStarted={refresh}
         />
+      )}
+
+      {collect && (
+        <CollectModal
+          key={collect.batch ? collect.batch.url : collect.url ?? "nouveau"}
+          {...collect}
+          defaultDownloadDir={config?.download_dir ?? "./NOD"}
+          onClose={() => setCollect(null)}
+          onStarted={refresh}
+        />
+      )}
+
+      {dropping && <div className="drop-hint">Déposez vos liens ou fichiers .torrent</div>}
+
+      {afterAll.remaining != null && (
+        <div className="modal-backdrop">
+          <div className="modal" role="alertdialog" aria-label="Action de fin">
+            <div className="modal-header"><span>Tous les téléchargements sont terminés</span></div>
+            <p>{afterAll.action === "shutdown" ? "Le PC s’éteindra" :
+              afterAll.action === "sleep" ? "Le PC se mettra en veille" : "NOD se fermera"} dans{" "}
+              <strong>{afterAll.remaining} s</strong>.</p>
+            <button className="btn btn-primary" autoFocus onClick={() => {
+              setAfterAll({ action: "nothing" });
+              void api.setAfterAll("nothing");
+            }}>Annuler</button>
+          </div>
+        </div>
       )}
 
       {showVault && (
@@ -678,6 +802,8 @@ export function App() {
 
       {showSettings && (
         <SettingsModal
+          release={release}
+          onRelease={setRelease}
           onClose={() => setShowSettings(false)}
           onSaved={(newTools, newCfg) => {
             setTools(newTools);

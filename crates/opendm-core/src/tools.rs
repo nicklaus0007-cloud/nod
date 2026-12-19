@@ -60,6 +60,11 @@ fn cache() -> &'static Mutex<HashMap<Tool, Resolved>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Dossier des outils installés par NOD.
+pub fn managed_dir() -> PathBuf {
+    crate::config::data_dir().join("tools")
+}
+
 /// Crée une commande sans fenêtre console (Windows) pour un exécutable donné.
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
@@ -139,6 +144,9 @@ fn candidates(tool: Tool, configured: Option<&str>) -> Vec<PathBuf> {
             out.push(p);
         }
     }
+
+    // Version installée et tenue à jour par NOD.
+    out.push(managed_dir().join(&file_name));
 
     // 2. À côté de l'exécutable NOD (mode portable).
     if let Ok(exe) = std::env::current_exe() {

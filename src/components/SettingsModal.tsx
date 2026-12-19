@@ -1,21 +1,63 @@
 import React, { useEffect, useState } from "react";
 import { X, Save } from "lucide-react";
-import { api } from "../api";
-import type { OpenDmConfig, ToolStatus } from "../types";
+import { api, isDesktopApp } from "../api";
+import type { AppRelease, OpenDmConfig, ToolStatus } from "../types";
 
 interface Props {
   onClose: () => void;
   onSaved: (tools: ToolStatus, cfg: OpenDmConfig) => void;
+  release: AppRelease | null;
+  onRelease: (release: AppRelease | null) => void;
 }
 
-export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
+export const SettingsModal: React.FC<Props> = ({ onClose, onSaved, release, onRelease }) => {
   const [cfg, setCfg] = useState<OpenDmConfig | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     api.getConfig().then(setCfg).catch((e) => setError(String(e)));
+    if (isDesktopApp()) {
+      api.getAutostart().then((on) => { setAutostart(on); setWasAutostart(on); }).catch(() => {});
+    }
   }, []);
+
+  const [autostart, setAutostart] = useState(false);
+  const [wasAutostart, setWasAutostart] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [report, setReport] = useState<string[]>([]);
+
+  const checkUpdates = async () => {
+    setChecking(true);
+    setReport(["Recherche en cours…"]);
+    const lines: string[] = [];
+    try {
+      lines.push(...(await api.updateTools()).messages);
+    } catch (e) {
+      lines.push(String(e));
+    }
+    try {
+      const found = await api.checkAppUpdate();
+      onRelease(found);
+      lines.push(found ? `NOD : version ${found.version} disponible.` : "NOD : à jour.");
+    } catch (e) {
+      lines.push(`NOD : ${String(e)}`);
+    }
+    setReport(lines);
+    setChecking(false);
+  };
+
+  const installUpdate = async () => {
+    if (!release) return;
+    setChecking(true);
+    setReport([`Installation de NOD ${release.version}. NOD va redémarrer.`]);
+    try {
+      await api.installAppUpdate(release);
+    } catch (e) {
+      setReport([String(e)]);
+      setChecking(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,6 +66,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
     setError(null);
     try {
       const tools = await api.updateConfig(cfg);
+      if (isDesktopApp() && autostart !== wasAutostart) await api.setAutostart(autostart);
       onSaved(tools, cfg);
       onClose();
     } catch (err) {
@@ -180,6 +223,49 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
                   Mémoriser la position déplacée sur l'écran
                 </label>
               </div>
+            </div>
+
+            {isDesktopApp() && (
+              <fieldset className="weekly">
+                <legend>Windows</legend>
+                <label className="check"><input type="checkbox" checked={autostart}
+                  onChange={(e) => setAutostart(e.target.checked)} />
+                  Lancer NOD avec Windows, dans la zone de notification</label>
+                <label className="check"><input type="checkbox" checked={cfg.notify}
+                  onChange={(e) => setCfg({ ...cfg, notify: e.target.checked })} />
+                  Afficher une notification à la fin d’un téléchargement</label>
+                <label className="check"><input type="checkbox" checked={cfg.auto_update_tools}
+                  onChange={(e) => setCfg({ ...cfg, auto_update_tools: e.target.checked })} />
+                  Mettre à jour yt-dlp et FFmpeg automatiquement, et signaler les nouvelles versions de NOD</label>
+                <div className="row">
+                  <button type="button" className="btn" disabled={checking} onClick={checkUpdates}>
+                    Chercher les mises à jour</button>
+                  {release && <button type="button" className="btn btn-primary" disabled={checking} onClick={installUpdate}>
+                    Installer NOD {release.version}</button>}
+                </div>
+                {report.map((line) => <small key={line} role="status">{line}</small>)}
+              </fieldset>
+            )}
+
+            <div className="row">
+              <div className="field" style={{ flex: 1 }}>
+                <label htmlFor="subs">Langues des sous-titres</label>
+                <input id="subs" className="input" value={cfg.subtitle_langs} placeholder="fr.*,en.*"
+                  title="Codes séparés par des virgules. « all » pour toutes les langues."
+                  onChange={(e) => setCfg({ ...cfg, subtitle_langs: e.target.value })} />
+              </div>
+              <div className="field" style={{ flex: 1 }}>
+                <label htmlFor="upload">Envoi des torrents (Kio/s, 0 = illimité)</label>
+                <input id="upload" className="input" type="number" min={0} value={cfg.torrent_upload_kbps}
+                  onChange={(e) => setCfg({ ...cfg, torrent_upload_kbps: Math.max(0, Number(e.target.value) || 0) })} />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="min-size">Laisser au navigateur les fichiers de moins de (Mo, 0 = aucun)</label>
+              <input id="min-size" className="input" type="number" min={0} step="0.1"
+                value={cfg.intercept_min_kb / 1024}
+                onChange={(e) => setCfg({ ...cfg, intercept_min_kb: Math.max(0, Math.round((Number(e.target.value) || 0) * 1024)) })} />
             </div>
 
             <div className="field">

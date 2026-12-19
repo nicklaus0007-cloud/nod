@@ -67,7 +67,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $release = 'src-tauri/target/release'
-          $pkg = 'NOD-0.3.6-Windows-x64'
+          $pkg = 'NOD-0.6.0-Windows-x64'
           New-Item -ItemType Directory -Path $pkg | Out-Null
           Copy-Item "$release/NOD.exe" "$pkg/NOD.exe"
           Copy-Item "$release/bundle/nsis/*.exe" $pkg
@@ -84,7 +84,7 @@ jobs:
       - name: Retain validation archive for one day
         uses: actions/upload-artifact@v7
         with:
-          name: NOD-0.3.6-Windows-x64
-          path: NOD-0.3.6-Windows-x64.zip
+          name: NOD-0.6.0-Windows-x64
+          path: NOD-0.6.0-Windows-x64.zip
           retention-days: 1
           if-no-files-found: error

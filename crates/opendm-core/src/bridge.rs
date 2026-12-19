@@ -41,7 +41,7 @@ async fn local_only(req: Request, next: Next) -> Result<Response, StatusCode> {
     }
     let path = req.uri().path();
     let browser_route = matches!(path, "/api/health" | "/api/config" | "/api/probe"
-        | "/api/intercept/prompt" | "/api/refresh/wanted")
+        | "/api/intercept/prompt" | "/api/batch/prompt" | "/api/refresh/wanted")
         || (path.starts_with("/api/downloads/") && path.ends_with("/refresh"));
     if !browser_route && !controller(headers) {
         return Err(StatusCode::FORBIDDEN);
@@ -77,6 +77,7 @@ pub fn build_router(engine: OpenDmEngine) -> Router {
         .route("/api/intercept", post(create_download))
         .route("/api/intercept/prompt", post(prompt_intercept))
         .route("/api/intercept/pending", get(take_pending))
+        .route("/api/batch/prompt", post(prompt_batch))
         .route("/api/downloads/:id/pause", post(pause_download))
         .route("/api/downloads/:id/resume", post(resume_download))
         .route("/api/downloads/:id/refresh", post(refresh_download))
@@ -121,6 +122,7 @@ async fn get_config(State(engine): State<OpenDmEngine>, headers: HeaderMap) -> J
         "overlay_position": cfg.overlay_position,
         "overlay_remember_position": cfg.overlay_remember_position,
         "intercept_extensions": cfg.intercept_extensions,
+        "intercept_min_kb": cfg.intercept_min_kb,
     }))
 }
 
@@ -191,6 +193,17 @@ async fn prompt_intercept(
         .enqueue_pending_intercept(req)
         .await
         .map(|item| Json(serde_json::json!({ "id": item.id })))
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+async fn prompt_batch(
+    State(engine): State<OpenDmEngine>,
+    Json(batch): Json<crate::models::PendingBatch>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    engine
+        .push_batch(batch)
+        .await
+        .map(|_| Json(serde_json::json!({ "ok": true })))
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { DownloadTask, PendingIntercept, ProbeResult } from "../types";
+import { ExtrasPicker, NO_EXTRAS, TorrentFiles, type Extras } from "./options";
 
 export type WorkflowStep = "select" | "confirm" | "progress" | "complete";
 
@@ -21,6 +22,9 @@ interface Props {
   initialStep?: WorkflowStep;
   initialTaskId?: string | null;
   initialIntercept?: PendingIntercept | null;
+  initialUrl?: string;
+  /** Ouvre le choix des vidéos d'une playlist ou d'une chaîne. */
+  onCollect?: (url: string) => void;
   defaultDownloadDir: string;
   defaultSegments: number;
   onClose: () => void;
@@ -48,17 +52,23 @@ function formatEta(sec?: number | null): string {
   return m > 0 ? `${m} min ${s} sec` : `${s} sec`;
 }
 
+/** Playlist, chaîne ou vidéo lue depuis une playlist. */
+const isPlaylist = (url: string) =>
+  /[?&]list=|\/playlist\b|youtube\.com\/(@|channel\/|c\/|user\/)|soundcloud\.com\/[^/]+\/sets\//i.test(url);
+
 export const DownloadWorkflowModal: React.FC<Props> = ({
   initialStep = "select",
   initialTaskId = null,
   initialIntercept = null,
+  initialUrl = "",
+  onCollect,
   defaultDownloadDir,
   defaultSegments,
   onClose,
   onTasksChanged,
 }) => {
   const [step, setStep] = useState<WorkflowStep>(initialStep);
-  const [url, setUrl] = useState(initialIntercept?.url ?? "");
+  const [url, setUrl] = useState(initialIntercept?.url ?? initialUrl);
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<ProbeResult | null>(
     initialIntercept?.probe ?? null
@@ -76,7 +86,8 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
     initialIntercept?.target_container ?? "mp4"
   );
   const [segments, setSegments] = useState(defaultSegments);
-  const [downloadSubtitles, setDownloadSubtitles] = useState(false);
+  const [extras, setExtras] = useState<Extras>(NO_EXTRAS);
+  const [torrentFiles, setTorrentFiles] = useState<Set<number>>(new Set());
   const [priority, setPriority] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [scheduledAt, setScheduledAt] = useState("");
@@ -139,7 +150,8 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
         setTargetContainer(res.formats[0].ext || "mp4");
       }
       // For standard files, transition immediately to Step 2 ("Info sur fichier téléchargé")
-      if (res.content_type === "standard_file") {
+      setTorrentFiles(new Set((res.files ?? []).map((f) => f.index)));
+      if (res.content_type !== "streaming_video") {
         setStep("confirm");
       }
     } catch (e) {
@@ -148,6 +160,12 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
       setProbing(false);
     }
   };
+
+  // Lien déposé dans la fenêtre : analyse immédiate.
+  useEffect(() => {
+    if (initialUrl && !initialIntercept) void handleProbe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Step 1 -> Step 2 for streaming video quality selection
   const handleSelectQualityAndNext = (formatId: string, ext: string) => {
@@ -180,7 +198,8 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
         referrer: initialIntercept?.referrer ?? undefined,
         user_agent: initialIntercept?.user_agent ?? undefined,
         cookies: initialIntercept?.cookies ?? undefined,
-        download_subtitles: downloadSubtitles,
+        ...(probe?.content_type === "streaming_video" ? extras : {}),
+        torrent_files: probe?.content_type === "torrent" ? [...torrentFiles] : undefined,
         scheduled_at:
           showSchedule && scheduledAt
             ? new Date(scheduledAt).toISOString()
@@ -252,6 +271,14 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                 </button>
               </div>
             </div>
+            {onCollect && isPlaylist(url) && (
+              <button type="button" className="btn" onClick={() => onCollect(url.trim())}>
+                Choisir dans toute la playlist ou la chaîne…
+              </button>
+            )}
+            {probing && url.trim().startsWith("magnet:") && (
+              <small>Recherche du torrent auprès des autres utilisateurs. Cela peut prendre deux minutes.</small>
+            )}
 
             {probe && probe.content_type === "streaming_video" && (
               <div className="field">
@@ -274,7 +301,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                 >
                   {probe.formats.map((f) => (
                     <button
-                      key={f.format_id}
+                      key={f.ext + f.format_id}
                       type="button"
                       className="btn"
                       style={{ justifyContent: "space-between" }}
@@ -373,23 +400,13 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
               </div>
             </div>
 
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 12,
-                color: "var(--text-muted)",
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={downloadSubtitles}
-                onChange={(e) => setDownloadSubtitles(e.target.checked)}
-              />
-              Télécharger et intégrer les sous-titres (.srt / .vtt) si disponibles
-            </label>
+            {probe?.content_type === "streaming_video" && (
+              <ExtrasPicker value={extras} onChange={setExtras}
+                audio={["mp3", "m4a", "opus", "flac"].includes(targetContainer)} />
+            )}
+            {probe?.content_type === "torrent" && probe.files && (
+              <TorrentFiles files={probe.files} selected={torrentFiles} onChange={setTorrentFiles} />
+            )}
 
             <label className="priority-line">
               <input type="checkbox" checked={priority} onChange={e => setPriority(e.target.checked)} />

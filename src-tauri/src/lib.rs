@@ -1,5 +1,7 @@
+mod system;
+
 use opendm_core::models::{
-    DownloadTask, OpenDmConfig, PendingIntercept, ProbeResult, StartDownloadRequest, ToolStatus,
+    DownloadTask, OpenDmConfig, PendingBatch, PendingIntercept, ProbeResult, StartDownloadRequest, ToolStatus,
 };
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -26,6 +28,19 @@ struct AppState {
     intercepts: Mutex<HashMap<String, PendingIntercept>>,
     /// Un téléchargement est en cours (la fenêtre principale se réduit au lieu de se cacher).
     downloads_active: std::sync::atomic::AtomicBool,
+    /// Que faire quand tout est téléchargé (oublié à la fermeture de NOD).
+    after_all: Mutex<system::AfterAllState>,
+    /// Lancé avec Windows et jamais encore affiché.
+    hidden_start: std::sync::atomic::AtomicBool,
+}
+
+/// Quitte NOD en gardant la position des fenêtres.
+fn quit(app: &tauri::AppHandle) {
+    #[cfg(desktop)]
+    if let Some(mem) = app.try_state::<WindowMemory>() {
+        mem.flush();
+    }
+    app.exit(0);
 }
 
 const MAIN_TITLE: &str = "NOD — New Open Download";
@@ -267,6 +282,141 @@ fn open_fileinfo_window(app: &tauri::AppHandle, intercept: PendingIntercept) {
 }
 
 #[tauri::command]
+fn get_autostart() -> bool {
+    system::autostart()
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<(), String> {
+    system::set_autostart(enabled)
+}
+
+#[tauri::command]
+fn get_after_all(state: State<'_, AppState>) -> system::AfterAllState {
+    *state.after_all.lock().unwrap()
+}
+
+#[tauri::command]
+fn set_after_all(state: State<'_, AppState>, action: system::AfterAll) {
+    state.after_all.lock().unwrap().choose(action);
+}
+
+#[tauri::command]
+async fn update_tools(state: State<'_, AppState>) -> Result<opendm_core::updates::ToolUpdate, String> {
+    Ok(state.engine.update_tools().await)
+}
+
+#[tauri::command]
+async fn check_app_update(
+    state: State<'_, AppState>,
+) -> Result<Option<opendm_core::updates::AppRelease>, String> {
+    opendm_core::updates::check_app(&state.engine.client).await.map_err(|e| e.to_string())
+}
+
+/// Installe la nouvelle version, puis relance NOD.
+#[tauri::command]
+async fn install_app_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    release: opendm_core::updates::AppRelease,
+) -> Result<(), String> {
+    if state.downloads_active.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Attendez la fin des téléchargements, ou mettez-les en pause.".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    opendm_core::updates::install_app(&state.engine.client, &release).await.map_err(|e| e.to_string())?;
+    std::process::Command::new(exe).arg("--after-update").spawn().map_err(|e| e.to_string())?;
+    quit(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn collect_playlist(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<opendm_core::collect::Collection, String> {
+    state.engine.collect_playlist(&url).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn start_grab(
+    state: State<'_, AppState>,
+    options: opendm_core::collect::GrabOptions,
+) -> Result<Uuid, String> {
+    Ok(state.engine.start_grab(options))
+}
+
+#[tauri::command]
+fn grab_state(state: State<'_, AppState>, id: Uuid) -> Option<opendm_core::collect::GrabState> {
+    state.engine.grab_state(id)
+}
+
+#[tauri::command]
+fn stop_grab(state: State<'_, AppState>, id: Uuid) {
+    state.engine.stop_grab(id);
+}
+
+#[tauri::command]
+async fn take_batch(state: State<'_, AppState>) -> Result<Option<PendingBatch>, String> {
+    Ok(state.engine.take_batch().await)
+}
+
+/// Fichier .torrent glissé dans la fenêtre : même fenêtre d'information que les autres.
+#[tauri::command]
+async fn import_torrent(state: State<'_, AppState>, bytes: Vec<u8>) -> Result<(), String> {
+    let probe = state.engine.import_torrent(bytes).await.map_err(|e| e.to_string())?;
+    open_address(&state.engine, &probe.url).await
+}
+
+/// Présente une adresse dans une fenêtre « Info sur le fichier ».
+async fn open_address(engine: &OpenDmEngine, url: &str) -> Result<(), String> {
+    let request = StartDownloadRequest { url: url.to_string(), ..Default::default() };
+    engine.enqueue_pending_intercept(request).await.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Adresse, lien magnet ou fichier .torrent passé à NOD.exe.
+async fn open_argument(engine: &OpenDmEngine, argument: &str) -> Result<(), String> {
+    let lower = argument.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("magnet:?") {
+        return open_address(engine, argument).await;
+    }
+    if lower.ends_with(".torrent") {
+        let bytes = tokio::fs::read(argument).await.map_err(|e| e.to_string())?;
+        let probe = engine.import_torrent(bytes).await.map_err(|e| e.to_string())?;
+        return open_address(engine, &probe.url).await;
+    }
+    Ok(())
+}
+
+/// Téléchargements terminés ou en échec depuis le dernier passage : une seule notification.
+#[cfg(desktop)]
+fn announce(app: &tauri::AppHandle, done: &[&DownloadTask], failed: &[&DownloadTask]) {
+    let (title, text, target) = match (done, failed) {
+        ([], []) => return,
+        ([one], []) => ("Téléchargement terminé", one.filename.clone(), Some(one.output_path.clone())),
+        ([], [one]) => ("Échec du téléchargement", one.filename.clone(), None),
+        _ => {
+            let mut text = format!("{} terminé(s)", done.len());
+            if !failed.is_empty() {
+                text.push_str(&format!(", {} en échec", failed.len()));
+            }
+            ("Téléchargements NOD", text, None)
+        }
+    };
+    let app = app.clone();
+    let result = system::notify(title, &text, move || match &target {
+        // Le fichier est montré dans son dossier, jamais exécuté.
+        Some(path) => {
+            let _ = reveal_path(path.clone());
+        }
+        None => show_main(app.clone()),
+    });
+    if let Err(e) = result {
+        eprintln!("Notification impossible : {e}");
+    }
+}
+
+#[tauri::command]
 fn get_intercept(state: State<'_, AppState>, id: String) -> Option<PendingIntercept> {
     state.intercepts.lock().unwrap().get(&id).cloned()
 }
@@ -370,6 +520,11 @@ fn close_self(window: tauri::WebviewWindow) {
 #[tauri::command]
 fn show_main(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        // Lancé caché : la position (et l'agrandissement, qui affiche la fenêtre) attendait ici.
+        #[cfg(desktop)]
+        if app.state::<AppState>().hidden_start.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            restore_geometry(&win, false);
+        }
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -485,6 +640,22 @@ async fn show_monitor(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let hidden = args.iter().any(|a| a == "--hidden");
+    let updated = args.iter().any(|a| a == "--after-update");
+    let opened: Vec<String> = args
+        .into_iter()
+        .filter(|a| !a.starts_with("--"))
+        // Un fichier est lu plus tard, depuis un autre dossier courant.
+        .map(|a| std::fs::canonicalize(&a).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a))
+        .collect();
+    let data = opendm_core::config::data_dir();
+    // Après une mise à jour, l'ancienne version peut mettre quelques secondes à se fermer.
+    let wait = std::time::Duration::from_secs(if updated { 20 } else { 0 });
+    let Some(instance) = system::Instance::acquire(&data, &opened, wait) else { return };
+    opendm_core::updates::clean_old_app();
+    system::register_notifications(&data);
+
     // Runtime vivant pendant toute la durée de l'appli (pont HTTP, tâches de fond).
     let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
         tokio::runtime::Runtime::new().expect("Tokio runtime failed"),
@@ -582,6 +753,8 @@ pub fn run() {
                 engine,
                 intercepts: Mutex::new(HashMap::new()),
                 downloads_active: Default::default(),
+                after_all: Default::default(),
+                hidden_start: hidden.into(),
             });
 
             // Taille / position des fenêtres mémorisées d'une ouverture à l'autre.
@@ -594,8 +767,11 @@ pub fn run() {
                     .map(|d| d.join("window-state.json"));
                 app.manage(WindowMemory::load(path));
                 if let Some(main) = app.get_webview_window("main") {
-                    restore_geometry(&main, false);
-                    let _ = main.show();
+                    // Lancé avec Windows : NOD attend dans la zone de notification.
+                    if !hidden {
+                        restore_geometry(&main, false);
+                        let _ = main.show();
+                    }
                 }
                 let handle = app.handle().clone();
                 runtime.spawn(async move {
@@ -618,6 +794,49 @@ pub fn run() {
                         while let Some(intercept) = watch_engine.take_pending_intercept().await {
                             open_fileinfo_window(&handle, intercept);
                         }
+                        // Une liste se choisit dans la fenêtre principale.
+                        if watch_engine.has_new_batch() {
+                            show_main(handle.clone());
+                        }
+                    }
+                });
+
+                // Second lancement de NOD : la fenêtre ouverte passe devant et reçoit ses liens.
+                let handle = app.handle().clone();
+                let engine_args = app.state::<AppState>().engine.clone();
+                runtime.spawn(async move {
+                    let inbox = instance.inbox();
+                    let _instance = instance; // verrou gardé jusqu'à la fermeture
+                    let mut pending = opened;
+                    loop {
+                        for argument in pending.drain(..) {
+                            let engine = engine_args.clone();
+                            let app = handle.clone();
+                            tokio::spawn(async move {
+                                if let Err(e) = open_argument(&engine, &argument).await {
+                                    let _ = system::notify("Ouverture impossible", &e, move || show_main(app.clone()));
+                                }
+                            });
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                        if let Some(received) = system::take_request(&inbox) {
+                            if received.is_empty() {
+                                show_main(handle.clone());
+                            }
+                            pending = received;
+                        }
+                    }
+                });
+
+                // yt-dlp et FFmpeg : vérifiés après le démarrage, puis deux fois par jour.
+                let engine_tools = app.state::<AppState>().engine.clone();
+                runtime.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+                    loop {
+                        if engine_tools.get_config().await.auto_update_tools {
+                            engine_tools.update_tools().await;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(12 * 3600)).await;
                     }
                 });
 
@@ -640,9 +859,24 @@ pub fn run() {
                         .collect();
                     let mut attempts: HashMap<Uuid, u8> = HashMap::new();
                     let mut last: Option<(Option<u64>, bool)> = None;
+                    // Fins déjà connues au lancement : elles ne sont pas annoncées.
+                    let ended = |t: &DownloadTask| matches!(t.stage, St::Completed | St::Failed);
+                    let mut known: HashMap<Uuid, bool> = engine_watch
+                        .list_tasks().await.iter().map(|t| (t.id, ended(t))).collect();
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                         let tasks = engine_watch.list_tasks().await;
+
+                        let fresh: Vec<&DownloadTask> = tasks.iter()
+                            .filter(|t| ended(t) && !known.get(&t.id).copied().unwrap_or(false)).collect();
+                        if !fresh.is_empty() && engine_watch.get_config().await.notify {
+                            // Un lien expiré est d'abord réessayé tout seul : pas d'alerte.
+                            let (done, failed): (Vec<_>, Vec<_>) = fresh.into_iter()
+                                .filter(|t| t.stage == St::Completed || !t.needs_refresh)
+                                .partition(|t| t.stage == St::Completed);
+                            announce(&handle, &done, &failed);
+                        }
+                        known = tasks.iter().map(|t| (t.id, ended(t))).collect();
 
                         let running: Vec<&DownloadTask> = tasks
                             .iter()
@@ -663,6 +897,32 @@ pub fn run() {
                         if let Some(s) = handle.try_state::<AppState>() {
                             s.downloads_active
                                 .store(active, std::sync::atomic::Ordering::Relaxed);
+                            // Un téléchargement planifié compte comme restant à faire.
+                            let pending = active || tasks.iter().any(|t| t.stage == St::Scheduled);
+                            let (act, starting) = {
+                                let mut after = s.after_all.lock().unwrap();
+                                let act = after.tick(pending);
+                                (act, after.remaining == Some(system::COUNTDOWN))
+                            };
+                            if starting {
+                                show_main(handle.clone());
+                            }
+                            let failed = match act {
+                                Some(system::AfterAll::Sleep) => system::sleep_pc().err(),
+                                Some(system::AfterAll::Shutdown) => system::shutdown_pc().err(),
+                                Some(system::AfterAll::Quit) => {
+                                    quit(&handle);
+                                    None
+                                }
+                                _ => None,
+                            };
+                            if let Some(e) = failed {
+                                let app = handle.clone();
+                                let _ = system::notify("Action impossible", &e, move || show_main(app.clone()));
+                            }
+                        }
+                        if active {
+                            system::keep_awake();
                         }
                         let (done, total) = running
                             .iter()
@@ -709,7 +969,7 @@ pub fn run() {
                 });
             }
             #[cfg(mobile)]
-            let _ = watch_engine;
+            let _ = (watch_engine, instance, opened, hidden);
 
             #[cfg(desktop)]
             {
@@ -722,23 +982,13 @@ pub fn run() {
                     .menu(&menu)
                     .tooltip("NOD — New Open Download")
                     .on_menu_event(|app, event| match event.id.as_ref() {
-                        "show" => {
-                            if let Some(win) = app.get_webview_window("main") {
-                                let _ = win.show();
-                                let _ = win.set_focus();
-                            }
-                        }
+                        "show" => show_main(app.clone()),
                         "hide" => {
                             if let Some(win) = app.get_webview_window("main") {
                                 let _ = win.hide();
                             }
                         }
-                        "quit" => {
-                            if let Some(mem) = app.try_state::<WindowMemory>() {
-                                mem.flush();
-                            }
-                            app.exit(0);
-                        }
+                        "quit" => quit(app),
                         _ => {}
                     });
 
@@ -771,7 +1021,20 @@ pub fn run() {
             resize_self,
             close_self,
             show_main,
-            refresh_link
+            refresh_link,
+            get_autostart,
+            set_autostart,
+            get_after_all,
+            set_after_all,
+            update_tools,
+            check_app_update,
+            install_app_update,
+            collect_playlist,
+            start_grab,
+            grab_state,
+            stop_grab,
+            take_batch,
+            import_torrent
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

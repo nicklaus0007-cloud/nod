@@ -44,7 +44,7 @@ impl Default for OpenDmConfig {
                 "mp3", "mp4", "mpa", "mpe", "mpeg", "mpg", "msi", "msu", "ogg", "ogv",
                 "pdf", "plj", "pps", "ppt", "qt", "ra", "rar", "rm", "rmvb", "sea",
                 "sit", "sitx", "tar", "tif", "tiff", "wav", "wma", "wmv", "z", "zip",
-                "webm", "flac", "opus", "apk", "deb", "rpm", "dmg",
+                "webm", "flac", "opus", "apk", "deb", "rpm", "dmg", "torrent",
             ]
             .iter()
             .map(|s| s.to_string())
@@ -52,6 +52,11 @@ impl Default for OpenDmConfig {
             yt_dlp_path: None,
             ffmpeg_path: None,
             category_dirs: Default::default(),
+            notify: true,
+            auto_update_tools: true,
+            subtitle_langs: crate::models::default_subtitle_langs(),
+            intercept_min_kb: 0,
+            torrent_upload_kbps: crate::models::default_torrent_upload(),
         }
     }
 }
@@ -85,10 +90,22 @@ pub fn config_file_path() -> PathBuf {
         .join("config.json")
 }
 
+/// Dossier des données de NOD (réglages, outils gérés, torrents).
+pub fn data_dir() -> PathBuf {
+    config_file_path().parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
+}
+
 pub async fn load_or_create_config() -> OpenDmConfig {
     let path = config_file_path();
     if let Ok(bytes) = tokio::fs::read(&path).await {
-        if let Ok(cfg) = serde_json::from_slice::<OpenDmConfig>(&bytes) {
+        if let Ok(mut cfg) = serde_json::from_slice::<OpenDmConfig>(&bytes) {
+            // Réglages antérieurs aux torrents : leur type rejoint une seule fois la liste.
+            let older = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .is_ok_and(|v| v.get("torrent_upload_kbps").is_none());
+            if older && !cfg.intercept_extensions.iter().any(|e| e == "torrent") {
+                cfg.intercept_extensions.push("torrent".into());
+                let _ = save_config(&cfg).await;
+            }
             return cfg;
         }
     }

@@ -13,6 +13,27 @@ NOD est un gestionnaire de téléchargements inspiré d'IDM, construit avec **Ru
 5. **Assemblage et Muxing** (`crates/opendm-core/src/muxer.rs`) : fusion des segments `.part` et muxage vidéo/audio via `ffmpeg`.
 6. **Post-traitement & Fichier Final** (`crates/opendm-core/src/postprocess.rs`) : nettoyage des fichiers temporaires, vérification d'intégrité et gestion des collisions de noms.
 
+## Fonctions ajoutées en 0.6.0
+
+- **Windows** (`src-tauri/src/system.rs`) : lancement avec la session (`NOD.exe --hidden`), notifications, instance unique, action de fin (veille, arrêt, fermeture) avec 60 secondes pour annuler. `NOD.exe` accepte une adresse, un lien magnet ou un fichier `.torrent`.
+- **Listes** (`crates/opendm-core/src/collect.rs`) : playlists et chaînes avec `yt-dlp`, liens d'une page, parcours d'un site (500 pages au maximum, une requête toutes les 250 ms).
+- **Torrents** (`crates/opendm-core/src/torrent.rs`) : `librqbit`, sans port entrant ni UPnP. L'envoi s'arrête avec le téléchargement.
+- **Mises à jour** (`crates/opendm-core/src/updates.rs`) : `yt-dlp` et `ffmpeg` vérifiés par SHA-256, NOD vérifié par signature Ed25519.
+
+### Publier une mise à jour de NOD
+
+NOD lit `nod-update.json` et `NOD.exe` dans la version GitHub `nod-windows`. La clé privée reste hors du dépôt.
+
+```bash
+cargo run -p opendm-core --bin sign-update -- sign <clé.pk8> 0.6.1 NOD.exe nod-update.json "Notes"
+```
+
+### Tester la vraie fenêtre
+
+```bash
+node tests/ui.mjs <playwright/index.mjs> <NOD.exe> [--online]
+```
+
 ## Prérequis
 
 - **Rust** (1.75+) & **Node.js** (20+)

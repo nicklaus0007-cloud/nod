@@ -141,6 +141,9 @@ mod tests {
             updated_at: now,
             page_url: None,
             needs_refresh: false,
+            embed_chapters: false,
+            sponsorblock: None,
+            torrent_files: None,
         };
 
         store.upsert(&task).unwrap();

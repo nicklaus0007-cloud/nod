@@ -7,6 +7,7 @@ interface Props {
   defaultSegments: number;
   onClose: () => void;
   onBatchStarted: () => void;
+  initialText?: string;
 }
 
 export const BatchDownloadModal: React.FC<Props> = ({
@@ -14,8 +15,9 @@ export const BatchDownloadModal: React.FC<Props> = ({
   defaultSegments,
   onClose,
   onBatchStarted,
+  initialText = "",
 }) => {
-  const [urlsText, setUrlsText] = useState("");
+  const [urlsText, setUrlsText] = useState(initialText);
   const [outputDir, setOutputDir] = useState(defaultDownloadDir);
   const [segments, setSegments] = useState(defaultSegments);
   const [downloadSubtitles, setDownloadSubtitles] = useState(false);
@@ -33,7 +35,7 @@ export const BatchDownloadModal: React.FC<Props> = ({
   const parsedUrls = Array.from(new Set(urlsText
     .split(/\r?\n/)
     .map((u) => u.trim())
-    .filter((u) => u.startsWith("http://") || u.startsWith("https://"))));
+    .filter((u) => u.startsWith("http://") || u.startsWith("https://") || u.startsWith("magnet:?"))));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,6 +67,8 @@ export const BatchDownloadModal: React.FC<Props> = ({
           window,
           scheduled_at: start?.toISOString(),
           download_subtitles: downloadSubtitles,
+          // Départ immédiat : chaque lien est analysé à son tour, l'ajout est instantané.
+          deferred: timing === "now",
         });
         added++;
       }

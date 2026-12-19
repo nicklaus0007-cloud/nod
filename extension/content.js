@@ -74,6 +74,65 @@
     requestProbe(url);
   }
 
+  // Options vidéo choisies dans le menu, gardées pour les vidéos suivantes.
+  let extras = { subtitles: false, chapters: false, sponsors: "" };
+  let autoIntercept = false;
+  ext.storage.local.get(["videoExtras", "autoIntercept"]).then((stored) => {
+    extras = { ...extras, ...stored.videoExtras };
+    autoIntercept = Boolean(stored.autoIntercept);
+  }, () => {});
+
+  // Alt maintenu : le navigateur garde le téléchargement qui suit.
+  window.addEventListener("pointerdown", (e) => {
+    if (e.isTrusted && e.altKey) message({ type: "ALT_CLICK" });
+  }, true);
+
+  // Lien magnet : confié à NOD. S'il est fermé, l'application habituelle prend le relais.
+  window.addEventListener("click", (e) => {
+    if (!e.isTrusted || e.button !== 0 || e.altKey || !autoIntercept) return;
+    const link = e.composedPath().find((n) => n instanceof HTMLAnchorElement && /^magnet:\?/i.test(n.href));
+    if (!link) return;
+    e.preventDefault();
+    const address = link.href;
+    message({ type: "SEND_TO_OPENDM", url: address }, (resp) => {
+      if (!resp?.ok) window.location.href = address;
+    });
+  }, true);
+
+  // Adresses de la page, demandées par l'extension (menu contextuel ou bouton NOD).
+  function collectLinks() {
+    const items = new Map();
+    const add = (url, title, kind = "") => {
+      if (items.size >= 5000 || !/^(https?:|magnet:\?)/i.test(url || "")) return;
+      const key = url.startsWith("http") ? url.split("#")[0] : url;
+      if (!items.has(key)) items.set(key, { url: key, title: (title || "").replace(/\s+/g, " ").trim().slice(0, 200), kind });
+    };
+    for (const a of document.querySelectorAll("a[href], area[href]")) {
+      // Dans un SVG, href n'est pas du texte.
+      if (typeof a.href === "string") add(a.href, a.textContent || a.title);
+    }
+    for (const img of document.images) {
+      // Les pixels de suivi et les petites icônes sont sans intérêt.
+      if (img.complete && img.naturalWidth && img.naturalWidth < 32) continue;
+      add(img.currentSrc || img.src, img.alt, "image");
+    }
+    for (const m of document.querySelectorAll("video, audio")) {
+      const kind = m.tagName.toLowerCase();
+      add(m.currentSrc || m.src, "", kind);
+      for (const s of m.querySelectorAll("source")) add(s.src, "", kind);
+    }
+    return { title: document.title, items: [...items.values()] };
+  }
+
+  ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type !== "COLLECT_LINKS" || !isTopFrame) return false;
+    sendResponse(collectLinks());
+    return false;
+  });
+
+  const isPlaylistPage = () => /[?&]list=/.test(location.search) ||
+    (/(^|\.)youtube\.com$/.test(location.hostname) && /^\/(playlist|@|channel\/|c\/|user\/)/.test(location.pathname));
+
   function loadSettings() {
     message({ type: "GET_OVERLAY_SETTINGS" }, (resp) => {
       if (resp?.ok && resp.settings) {
@@ -85,6 +144,8 @@
 
   ext.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
+    if (changes.autoIntercept) autoIntercept = Boolean(changes.autoIntercept.newValue);
+    if (changes.videoExtras) extras = { ...extras, ...changes.videoExtras.newValue };
     if (changes.overlayPosition) {
       settings.overlayPosition = changes.overlayPosition.newValue || "top-right";
     }
@@ -203,6 +264,9 @@
       .opendm-item:hover {
         background: #0284c7;
         color: #fff;
+      }
+      .opendm-item.option {
+        color: #a9c4ff;
       }
       .opendm-item.muted {
         color: #94a3b8;
@@ -325,6 +389,41 @@
     menuEl.appendChild(btn);
   }
 
+  // Options cochées dans le menu, sans le fermer.
+  function addExtras(render) {
+    const toggle = (text, change) => {
+      addItem(text, (e) => {
+        e.stopPropagation();
+        change();
+        ext.storage.local.set({ videoExtras: extras });
+        render();
+      });
+      menuEl.lastElementChild.classList.add("option");
+    };
+    const box = (on) => (on ? "☑" : "☐");
+    toggle(`${box(extras.subtitles)} Sous-titres`, () => { extras.subtitles = !extras.subtitles; });
+    toggle(`${box(extras.chapters)} Chapitres`, () => { extras.chapters = !extras.chapters; });
+    if (/(^|\.)youtube\.com$/.test(location.hostname)) {
+      const names = { "": "garder", mark: "marquer", remove: "couper" };
+      const next = { "": "mark", mark: "remove", remove: "" };
+      toggle(`${box(extras.sponsors)} Sponsors : ${names[extras.sponsors] ?? "garder"}`, () => {
+        extras.sponsors = next[extras.sponsors] ?? "";
+      });
+    }
+  }
+
+  function addPlaylist() {
+    if (!isTopFrame || !isPlaylistPage()) return;
+    addItem("Toute la playlist…", () => {
+      const button = menuEl.lastElementChild;
+      message({ type: "SEND_BATCH", kind: "playlist" }, (resp) => {
+        if (!resp?.ok && button) button.textContent = "Ouvrez NOD, puis réessayez";
+      });
+    }, "Choisir les vidéos de la playlist dans NOD");
+  }
+
+  const isVideoFormat = (f) => f.has_video ?? f.ext !== "mp3";
+
   function streamLabel(url) {
     const path = url.toLowerCase().split("?")[0];
     if (path.includes(".m3u8")) return "Flux HLS";
@@ -426,6 +525,8 @@
           triggerDownload({ url: targetUrl, format_id: fmt.format_id, target_container: fmt.ext })
         );
       }
+      addExtras(() => renderMenu(targetUrl, ctx));
+      addPlaylist();
       return;
     }
 
@@ -437,7 +538,7 @@
       // 2. Flux HLS / DASH : une entrée par qualité (analysée par yt-dlp).
       if (manifest) {
         const mp = ctx.manifestProbe || { state: "pending", formats: [] };
-        const videoFormats = mp.state === "ok" ? mp.formats.filter((f) => f.ext !== "mp3") : [];
+        const videoFormats = mp.state === "ok" ? mp.formats.filter(isVideoFormat) : [];
         if (videoFormats.length) {
           for (const fmt of videoFormats) {
             addItem(fmt.label, () =>
@@ -462,8 +563,12 @@
             streamDownload(manifest, { format_id: "best", target_container: "ts" }),
             "Export MPEG-TS avec FFmpeg, sans réencodage");
         }
-        addItem("MP3 • audio seul", () =>
-          streamDownload(manifest, { format_id: "bestaudio/best", target_container: "mp3" }));
+        const audioFormats = mp.formats.filter((f) => !isVideoFormat(f));
+        for (const fmt of audioFormats.length ? audioFormats
+          : [{ label: "MP3 • audio seul", ext: "mp3", format_id: "bestaudio/best" }]) {
+          addItem(fmt.label, () =>
+            streamDownload(manifest, { format_id: fmt.format_id, target_container: fmt.ext }));
+        }
       }
       // 3. Fichiers directs lus par le lecteur.
       for (const u of files) {
@@ -562,6 +667,11 @@
       // Page intégrée (iframe) : la page parente ; flux : la page du lecteur (dans payload).
       referrer: document.referrer || window.location.href,
       user_agent: navigator.userAgent,
+      ...(payload.format_id ? {
+        download_subtitles: extras.subtitles,
+        embed_chapters: extras.chapters,
+        sponsorblock: /(^|\.)youtube\.com$/.test(location.hostname) ? extras.sponsors : "",
+      } : {}),
       ...payload,
     });
   }
