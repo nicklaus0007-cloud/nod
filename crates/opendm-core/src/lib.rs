@@ -8,6 +8,7 @@ pub mod muxer;
 pub mod postprocess;
 mod range_file;
 mod queue;
+pub mod schedule;
 pub mod streaming;
 pub mod tools;
 
@@ -35,6 +36,8 @@ pub struct OpenDmEngine {
     pub pending_intercepts: Arc<RwLock<VecDeque<PendingIntercept>>>,
     pub history: HistoryStore,
     http_budget: Arc<downloader::HttpBudget>,
+    video_limits: Arc<RwLock<()>>,
+    config_updates: Arc<tokio::sync::Mutex<()>>,
     queue: Arc<queue::Queue>,
 }
 
@@ -67,7 +70,7 @@ impl OpenDmEngine {
 
         let mut tasks_map = HashMap::new();
         for mut t in loaded_tasks {
-            if t.stage == DownloadStage::Paused && t.content_type == ContentType::StandardFile {
+            if matches!(t.stage, DownloadStage::Paused | DownloadStage::Scheduled) && t.content_type == ContentType::StandardFile {
                 let prefix = PathBuf::from(&cfg.temp_dir).join(t.id.to_string());
                 let output = PathBuf::from(&t.output_path);
                 // The process may have exited after publication but before the last SQLite update.
@@ -91,13 +94,15 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.3.5 (New Open Download)")
+            .user_agent("NOD/0.3.6 (New Open Download)")
             .build()?;
 
         let queue = Arc::new(queue::Queue::new(cfg.max_concurrent_downloads));
 
         let engine = Self {
             client,
+            video_limits: Default::default(),
+            config_updates: Default::default(),
             http_budget: Arc::new(downloader::HttpBudget::new(cfg.bandwidth_limit_kbps)),
             config: Arc::new(RwLock::new(cfg)),
             tool_status: Arc::new(RwLock::new(tools)),
@@ -108,8 +113,35 @@ impl OpenDmEngine {
             queue,
         };
 
+        // Window boundaries must still be enforced while a slow probe is in flight.
+        let guard = engine.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                guard.close_windows().await;
+            }
+        });
         engine.spawn_scheduler();
         Ok(engine)
+    }
+
+    async fn close_windows(&self) {
+        let mut tasks = self.tasks.write().await;
+        for t in tasks.values_mut() {
+            if !(t.stage == DownloadStage::Queued ||
+                 (t.stage == DownloadStage::DownloadingFile && t.supports_ranges && t.segments > 1)) {
+                continue;
+            }
+            if !t.window.as_ref().is_some_and(|w| !w.open()) { continue; }
+            if let Some(tx) = self.cancel_tokens.read().await.get(&t.id) {
+                let _ = tx.send(true);
+            }
+            t.stage = DownloadStage::Scheduled;
+            t.speed_bps = 0;
+            t.eta_seconds = None;
+            t.updated_at = Utc::now();
+            let _ = self.history.upsert(t);
+        }
     }
 
     fn spawn_scheduler(&self) {
@@ -124,7 +156,7 @@ impl OpenDmEngine {
                         .values()
                         .filter(|t| {
                             t.stage == DownloadStage::Scheduled
-                                && t.scheduled_at.map(|dt| now >= dt).unwrap_or(false)
+                                && t.window.as_ref().map(|w| w.open()).unwrap_or_else(|| t.scheduled_at.is_some_and(|dt| now >= dt))
                         })
                         .collect();
                     due.sort_by_key(|t| (!t.priority, t.scheduled_at, t.created_at));
@@ -154,6 +186,15 @@ impl OpenDmEngine {
     }
 
     pub async fn update_config(&self, new_cfg: OpenDmConfig) -> Result<ToolStatus> {
+        let _update = self.config_updates.lock().await;
+        let old = self.config.read().await.clone();
+        let capped = old.bandwidth_limit_kbps.unwrap_or(0) != 0;
+        let changed = old.bandwidth_limit_kbps != new_cfg.bandwidth_limit_kbps ||
+            (capped && old.max_concurrent_downloads != new_cfg.max_concurrent_downloads);
+        let _guard = if changed {
+            Some(self.video_limits.try_write().map_err(|_| anyhow!(
+                "Mettez en pause les vidéos en cours avant de changer le débit ou le nombre de transferts."))?)
+        } else { None };
         let tools = config::initialize_environment(&new_cfg).await?;
         config::save_config(&new_cfg).await?;
         self.http_budget.set(new_cfg.bandwidth_limit_kbps);
@@ -233,6 +274,10 @@ impl OpenDmEngine {
 
     /// Starts (or schedules/queues) the 6-stage NOD download pipeline.
     pub async fn start_download(&self, req: StartDownloadRequest) -> Result<DownloadTask> {
+        if let Some(window) = &req.window {
+            window.validate()?;
+            anyhow::ensure!(req.scheduled_at.is_none(), "Choisissez un créneau ou une date unique");
+        }
         let cfg = self.config.read().await.clone();
         let probe = {
             let cfg = self.config.read().await.clone();
@@ -270,7 +315,7 @@ impl OpenDmEngine {
         let category = detector::categorize_filename(&filename, &probe.content_type);
         let segments = req.segments.unwrap_or(cfg.default_segments).clamp(1, 32);
 
-        let is_scheduled = req
+        let is_scheduled = req.window.as_ref().is_some_and(|w| !w.open()) || req
             .scheduled_at
             .map(|dt| dt > Utc::now())
             .unwrap_or(false);
@@ -287,6 +332,7 @@ impl OpenDmEngine {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let task = DownloadTask {
+            window: req.window,
             priority: req.priority,
             id,
             url: req.url.clone(),
@@ -425,6 +471,10 @@ impl OpenDmEngine {
                 }
             }
             ContentType::StreamingVideo => {
+                let _guard = self.video_limits.read().await;
+                if *cancel_rx.borrow() { return; }
+                let cfg = self.config.read().await.clone();
+                let share = self.http_budget.video_share(cfg.max_concurrent_downloads);
                 self.set_stage(id, DownloadStage::ProcessingStream).await;
                 let engine_cb = self.clone();
                 let res = streaming::download_stream(
@@ -437,6 +487,7 @@ impl OpenDmEngine {
                     task_snapshot.user_agent.as_deref(),
                     task_snapshot.cookies.as_deref(),
                     task_snapshot.download_subtitles,
+                    share.bytes_per_second,
                     &cfg,
                     cancel_rx,
                     move |downloaded, total, speed| {
@@ -538,6 +589,17 @@ impl OpenDmEngine {
         if !matches!(existing.stage, DownloadStage::Paused | DownloadStage::Failed | DownloadStage::Scheduled) {
             return Err(anyhow!("Tâche déjà active ou terminée"));
         }
+        if existing.window.as_ref().is_some_and(|w| !w.open()) {
+            let mut tasks = self.tasks.write().await;
+            let task = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
+            anyhow::ensure!(task.updated_at == existing.updated_at && task.stage == existing.stage,
+                            "La tâche a changé");
+            task.stage = DownloadStage::Scheduled;
+            task.error = None;
+            task.updated_at = Utc::now();
+            self.history.upsert(task)?;
+            return Ok(task.clone());
+        }
         let previous = self.cancel_tokens.read().await.get(&id).cloned();
         if let Some(tx) = previous {
             let canceled = *tx.borrow();
@@ -561,6 +623,11 @@ impl OpenDmEngine {
             let t = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
             if t.stage != existing.stage || t.updated_at != existing.updated_at {
                 return Err(anyhow!("La tâche a changé pendant la reprise"));
+            }
+            if t.window.as_ref().is_some_and(|w| !w.open()) {
+                t.stage = DownloadStage::Scheduled;
+                self.history.upsert(t)?;
+                return Ok(t.clone());
             }
             self.cancel_tokens.write().await.insert(id, cancel_tx);
             {
@@ -642,13 +709,13 @@ impl OpenDmEngine {
             .read()
             .await
             .get(&id)
-            .map(|t| matches!(t.stage, DownloadStage::Paused | DownloadStage::Canceled))
+            .map(|t| matches!(t.stage, DownloadStage::Paused | DownloadStage::Scheduled | DownloadStage::Canceled))
             .unwrap_or(true)
     }
 
     async fn set_stage(&self, id: Uuid, stage: DownloadStage) {
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
-            if matches!(t.stage, DownloadStage::Paused | DownloadStage::Canceled) { return; }
+            if matches!(t.stage, DownloadStage::Paused | DownloadStage::Scheduled | DownloadStage::Canceled) { return; }
             t.stage = stage;
             t.updated_at = Utc::now();
             let _ = self.history.upsert(t);

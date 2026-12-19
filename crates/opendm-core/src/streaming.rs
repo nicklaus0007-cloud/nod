@@ -373,6 +373,7 @@ pub async fn download_stream<F>(
     user_agent: Option<&str>,
     cookies: Option<&str>,
     download_subtitles: bool,
+    bytes_per_second: u64,
     config: &OpenDmConfig,
     mut cancel_rx: watch::Receiver<bool>,
     mut on_progress: F,
@@ -418,6 +419,7 @@ where
     let cookies = cookies_for_url(url, cookies);
 
     let job = YtDlpJob {
+        bytes_per_second,
         task_id,
         bin: &yt_dlp_path,
         url,
@@ -609,6 +611,7 @@ enum RunError {
 
 #[cfg(not(target_os = "android"))]
 struct YtDlpJob<'a> {
+    bytes_per_second: u64,
     task_id: uuid::Uuid,
     bin: &'a Path,
     url: &'a str,
@@ -639,7 +642,13 @@ impl YtDlpJob<'_> {
         cmd.args(["--ignore-config", "--newline", "--no-playlist", "--encoding", "utf-8",
                   "--continue", "--part", "--fragment-retries", "5", "--retries", "4"]);
         // HLS / DASH : plusieurs morceaux en parallèle au lieu d'un par un.
-        cmd.args(["--concurrent-fragments", "16", "--abort-on-unavailable-fragments"]);
+        if self.bytes_per_second > 0 {
+            cmd.arg("--limit-rate").arg(self.bytes_per_second.to_string());
+            cmd.args(["--concurrent-fragments", "1"]);
+        } else {
+            cmd.args(["--concurrent-fragments", "16"]);
+        }
+        cmd.arg("--abort-on-unavailable-fragments");
         let container = self.target_container.unwrap_or("").to_ascii_lowercase();
         let staged = matches!(container.as_str(), "mp4" | "webm" | "mkv" | "ts");
         // Never feed fragments from a previous URL or rendition to a new download.

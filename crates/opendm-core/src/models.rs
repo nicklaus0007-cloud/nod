@@ -81,6 +81,8 @@ pub struct SegmentProgress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadTask {
     #[serde(default)]
+    pub window: Option<crate::schedule::WeeklyWindow>,
+    #[serde(default)]
     pub priority: bool,
     pub id: Uuid,
     pub url: String,
@@ -120,6 +122,8 @@ pub struct DownloadTask {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartDownloadRequest {
+    #[serde(default)]
+    pub window: Option<crate::schedule::WeeklyWindow>,
     #[serde(default)]
     pub priority: bool,
     pub url: String,

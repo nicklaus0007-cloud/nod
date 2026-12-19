@@ -58,7 +58,10 @@ export interface SegmentProgress {
   status: string;
 }
 
+export interface WeeklyWindow { name: string; days: number; start: number; end: number }
+
 export interface DownloadTask {
+  window?: WeeklyWindow | null;
   priority?: boolean;
   id: string;
   url: string;
@@ -91,6 +94,7 @@ export interface DownloadTask {
 }
 
 export interface StartDownloadRequest {
+  window?: WeeklyWindow | null;
   priority?: boolean;
   url: string;
   filename?: string;

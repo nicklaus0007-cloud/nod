@@ -241,6 +241,7 @@ export function App() {
     return () => clearInterval(timer);
   }, []);
 
+  const [fileQueue, setFileQueue] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [compact, setCompact] = useState(false);
@@ -248,9 +249,21 @@ export function App() {
   const [queueError, setQueueError] = useState("");
   const hidden = new Set(privateIds);
   const visible = tasks.filter(t => !hidden.has(t.id));
+  const clock = (n: number) => [Math.floor(n/60),n%60].map(x=>String(x).padStart(2,"0")).join(":");
+  function queueLabel(t: DownloadTask) {
+    const w = t.window;
+    if (!w) return "Sans créneau";
+    const days = w.days === 127 ? "Tous les jours" :
+      ["Lu","Ma","Me","Je","Ve","Sa","Di"].filter((_,i)=>w.days & (1<<i)).join(" ");
+    return w.name + " · " + days + " · " + clock(w.start) + "–" + clock(w.end);
+  }
+  const queues = [...new Set(visible.map(queueLabel))];
+  const selectedQueue = queues.includes(fileQueue) ? fileQueue : "";
   const needle = query.trim().toLocaleLowerCase();
   const running = (t: DownloadTask) => ["queued","downloading_file","processing_stream"].includes(t.stage);
+  const pausable = (t: DownloadTask) => running(t) || Boolean(t.window && t.stage === "scheduled");
   const filtered = visible.filter(t =>
+    (!selectedQueue || queueLabel(t) === selectedQueue) &&
     (category === "all" || category === t.category) &&
     (status === "all" || (status === "active" ? running(t) : status === "priority" ? t.priority : t.stage === status)) &&
     (!needle || t.filename.toLocaleLowerCase().includes(needle))
@@ -259,7 +272,7 @@ export function App() {
     cat === "all" ? visible.length : visible.filter(t => t.category === cat).length;
 
   async function changeVisible(pause: boolean) {
-    const targets = filtered.filter(t => pause ? running(t) : t.stage === "paused");
+    const targets = filtered.filter(t => pause ? pausable(t) : t.stage === "paused");
     setWorking(true);
     setQueueError("");
     let failed = 0;
@@ -429,8 +442,13 @@ export function App() {
                 <option value="paused">En pause</option><option value="failed">Échecs</option>
                 <option value="completed">Terminés</option><option value="priority">Prioritaires</option>
               </select>
+              {visible.some(t=>t.window) && <select aria-label="File de téléchargement" value={selectedQueue}
+                style={{maxWidth:"min(100%, 290px)"}} onChange={e=>setFileQueue(e.target.value)}>
+                <option value="">Toutes les files</option>
+                {queues.map(label=><option key={label} value={label}>{label}</option>)}
+              </select>}
               <span className="queue-count">{filtered.length} / {visible.length}</span>
-              <button className="btn btn-icon" title="Mettre en pause les transferts visibles" disabled={working || !filtered.some(running)}
+              <button className="btn btn-icon" title="Mettre en pause les transferts visibles" disabled={working || !filtered.some(pausable)}
                 onClick={() => changeVisible(true)}><Pause size={15}/></button>
               <button className="btn btn-icon" title="Reprendre les fichiers visibles en pause" disabled={working || !filtered.some(t => t.stage === "paused")}
                 onClick={() => changeVisible(false)}><Play size={15}/></button>
@@ -442,9 +460,9 @@ export function App() {
             </div>
           )}
           {queueError && <div role="alert" className="error-box">{queueError}</div>}
-          {filtered.length === 0 && (query || status !== "all") ? (
+          {filtered.length === 0 && (query || selectedQueue || status !== "all") ? (
             <div className="empty-state"><h1>Aucun résultat</h1>
-              <button className="btn" onClick={() => {setQuery(""); setStatus("all");setCategory("all");}}>Tout afficher</button>
+              <button className="btn" onClick={() => {setQuery(""); setFileQueue(""); setStatus("all");setCategory("all");}}>Tout afficher</button>
             </div>
           ) : filtered.length === 0 ? (
             <div className="empty-state">
@@ -508,7 +526,7 @@ export function App() {
                         <div className="filename-sub" title={t.url.split("?")[0]}>
                           {t.stage === "scheduled" && t.scheduled_at
                             ? "Départ le " + new Date(t.scheduled_at).toLocaleString("fr-FR")
-                            : t.error || t.url.split("?")[0]}
+                            : t.error || (t.window ? queueLabel(t) : t.url.split("?")[0])}
                         </div>
                       </td>
                       <td>{formatBytes(t.total_bytes ?? t.downloaded_bytes)}</td>
@@ -554,7 +572,7 @@ export function App() {
                       </td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <div className="row" style={{ gap: 6 }}>
-                          {isRunning ? (
+                          {isRunning || (t.window && t.stage === "scheduled") ? (
                             <button
                               className="btn btn-icon"
                               title="Pause"
@@ -609,7 +627,7 @@ export function App() {
       <footer className="statusbar">
         <div title={bridgeStatus}>
           {backendOnline
-            ? `NOD 0.3.5 · ${bridgeStatus || "Moteur prêt"} · ${config?.download_dir ?? "—"}`
+            ? `NOD 0.3.6 · ${bridgeStatus || "Moteur prêt"} · ${config?.download_dir ?? "—"}`
             : "NOD est hors ligne. Ouvrez l’application pour vous connecter."}
         </div>
         <div className="tool-pills">

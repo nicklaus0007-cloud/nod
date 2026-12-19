@@ -75,7 +75,10 @@ impl HistoryStore {
                             | DownloadStage::PostProcessing
                             | DownloadStage::Queued
                     ) {
-                        task.stage = DownloadStage::Paused;
+                        task.stage = if task.window.is_some() && matches!(task.stage,
+                            DownloadStage::Queued | DownloadStage::DownloadingFile) {
+                            DownloadStage::Scheduled
+                        } else { DownloadStage::Paused };
                         task.speed_bps = 0;
                         task.eta_seconds = None;
                     }
@@ -109,6 +112,7 @@ mod tests {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let task = DownloadTask {
+            window: None,
             priority: false,
             id,
             url: "https://example.com/file.zip".into(),

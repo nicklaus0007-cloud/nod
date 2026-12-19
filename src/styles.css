@@ -622,3 +622,16 @@ table.dl-table tbody tr:hover td {
 .transfer-monitor small,.transfer-monitor p { color:var(--text-muted); font-size:12px; }
 .transfer-monitor p { padding:18px; text-align:center; }
 .transfer-monitor p[role=alert] { color:var(--danger); }
+
+.batch-modal { max-height:92vh; overflow:auto; }
+.batch-modal textarea { min-height:82px; }
+.weekly { border:1px solid var(--border); border-radius:10px; padding:12px; min-width:0; }
+.weekly legend { color:var(--accent); padding:0 6px; font-size:13px; font-weight:600; }
+.weekly .row { flex-wrap:wrap; gap:10px; }
+.weekly label { flex:1 1 98px; min-width:0; font-size:12px; color:var(--text-muted); }
+.weekly label:first-child { flex-grow:2; }
+.weekly input { display:block; margin-top:5px; width:100%; min-width:0; }
+.weekdays { display:flex; flex-wrap:wrap; gap:5px; margin:12px 0; }
+.weekdays .btn { flex:1; justify-content:center; padding:6px; font-size:12px; }
+.weekdays .btn[aria-pressed=true] { color:var(--accent); background:var(--rail-active); border-color:var(--accent); }
+.weekly small { display:block; font-size:12px; line-height:1.55; color:var(--text-muted); }

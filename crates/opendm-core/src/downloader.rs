@@ -53,12 +53,38 @@ impl Window {
 /// One fair pacing clock shared by the direct HTTP downloads of an engine.
 pub struct HttpBudget {
     kbps: AtomicU64,
+    reserved: AtomicU64,
     next: Mutex<Instant>,
 }
 
+pub(crate) struct VideoShare<'a> {
+    budget: &'a HttpBudget,
+    pub bytes_per_second: u64,
+}
+
+impl Drop for VideoShare<'_> {
+    fn drop(&mut self) {
+        self.budget.reserved.fetch_sub(self.bytes_per_second, Ordering::SeqCst);
+    }
+}
+
 impl HttpBudget {
+    // yt-dlp takes a fixed byte rate at launch. HTTP shares the remainder.
+    pub(crate) fn video_share(&self, slots: usize) -> VideoShare<'_> {
+        let total = self.kbps.load(Ordering::SeqCst).saturating_mul(1024);
+        let bytes_per_second = total / slots.clamp(1,16) as u64;
+        self.reserved.fetch_add(bytes_per_second, Ordering::SeqCst);
+        VideoShare { budget: self, bytes_per_second }
+    }
+
+    fn available(&self) -> u64 {
+        let total = self.kbps.load(Ordering::SeqCst).saturating_mul(1024);
+        if total == 0 { return 0; }
+        total.saturating_sub(self.reserved.load(Ordering::SeqCst)).max(1)
+    }
+
     pub fn new(limit: Option<u64>) -> Self {
-        Self { kbps: AtomicU64::new(limit.unwrap_or(0)), next: Mutex::new(Instant::now()) }
+        Self { reserved: AtomicU64::new(0), kbps: AtomicU64::new(limit.unwrap_or(0)), next: Mutex::new(Instant::now()) }
     }
 
     pub fn set(&self, limit: Option<u64>) {
@@ -71,7 +97,7 @@ impl HttpBudget {
                 _ = cancel.changed() => return Err(anyhow!("Téléchargement interrompu")),
                 amount = async {
                     let mut next = self.next.lock().await;
-                    let rate = self.kbps.load(Ordering::Relaxed).saturating_mul(1024);
+                    let rate = self.available();
                     if rate == 0 { return bytes; }
                     let n = bytes.min((rate / 10).max(1));
                     *next = (*next).max(Instant::now()) + Duration::from_secs_f64(n as f64 / rate as f64);
@@ -696,6 +722,22 @@ mod tests {
         server.abort();
         assert_eq!(paths.len(), 1);
         assert_eq!(tokio::fs::read(&paths[0]).await.unwrap(), vec![42u8; 2097152]);
+    }
+
+    #[test]
+    fn video_reservations_release_even_on_early_exit() {
+        let budget = HttpBudget::new(Some(300));
+        let one = budget.video_share(3);
+        assert_eq!(one.bytes_per_second, 102400);
+        assert_eq!(budget.available(), 204800);
+        {
+            let _two = budget.video_share(3);
+            assert_eq!(budget.available(), 102400);
+        }
+        drop(one);
+        assert_eq!(budget.available(), 307200);
+        budget.set(None);
+        assert_eq!(budget.video_share(2).bytes_per_second, 0);
     }
 
     #[test]

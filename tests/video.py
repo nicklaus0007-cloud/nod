@@ -126,6 +126,32 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 assert {"video", "audio"} <= {s["codec_type"] for s in info["streams"]}
                 assert hashlib.sha256(result.read_bytes()).hexdigest() == done["sha256"]
                 subprocess.run(["ffmpeg","-v","error","-xerror","-i",result,"-f","null","-"],check=True)
+        # Run mixed HTTP and yt-dlp transfers against a single shared target.
+        cfg["bandwidth_limit_kbps"] = 512
+        req = urllib.request.Request(base+"config",json.dumps(cfg).encode(),
+            {"Content-Type":"application/json","Authorization":"Bearer "+TOKEN},method="PUT")
+        with urllib.request.urlopen(req,timeout=30) as res:
+            assert res.status == 200
+        fixture = os.urandom(2 * 1024 * 1024)
+        (media/"sample.bin").write_bytes(fixture)
+        local = f"http://127.0.0.1:{video.server_port}/"
+        limited = api("downloads", url=local+"fmp4.m3u8", filename="limited.mp4",
+                      target_container="mp4", format_id="bestvideo+bestaudio/best")
+        for _ in range(200):
+            state = next(t for t in api("downloads") if t["id"]==limited["id"])
+            if state["stage"]=="processing_stream": break
+            time.sleep(0.05)
+        assert state["stage"]=="processing_stream"
+        started = time.monotonic()
+        direct = api("downloads",url=local+"sample.bin",filename="sample.bin")
+        result = wait_end(direct["id"])
+        elapsed = time.monotonic()-started
+        assert elapsed >= 3.8, elapsed
+        assert result["stage"]=="completed" and pathlib.Path(result["output_path"]).read_bytes()==fixture
+        streamed = wait_end(limited["id"])
+        assert streamed["stage"]=="completed", streamed["error"]
+        subprocess.run(["ffmpeg","-v","error","-xerror","-i",streamed["output_path"],"-f","null","-"],check=True)
+        print("Mixed HTTP + video OK, 2 MiB HTTP in", round(elapsed,2), "s at 512 KiB/s total target", flush=True)
         video.shutdown()
         print("6 fichiers vérifiés et décodés", flush=True)
     finally:

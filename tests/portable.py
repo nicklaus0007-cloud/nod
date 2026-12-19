@@ -180,7 +180,23 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             scheduled = submit("ok.txt",scheduled_at=(datetime.now(timezone.utc)+timedelta(seconds=3)).isoformat())
             assert stage(scheduled)=="scheduled"
             assert wait_end(scheduled)["stage"]=="completed"
-            print("Queue resize, priority and schedule OK",flush=True)
+            now = datetime.now()
+            minute = now.hour * 60 + now.minute
+            closed = dict(name="Nuit", days=127, start=(minute+60)%1440, end=(minute+120)%1440)
+            opened = dict(name="Jour", days=127, start=(minute-60)%1440, end=(minute+60)%1440)
+            waiting = submit("waiting.txt", window=closed)
+            active = submit("active.txt", window=opened)
+            assert wait_end(active)["stage"]=="completed"
+            assert stage(waiting)=="scheduled"
+            request = urllib.request.Request(base+f"downloads/{waiting}/pause", data=b"{}",
+                headers={"Authorization":"Bearer "+TOKEN},method="POST")
+            with urllib.request.urlopen(request,timeout=10) as res:
+                assert res.status == 204
+            assert stage(waiting)=="paused"
+            api(f"downloads/{waiting}/resume", restart=True)
+            assert stage(waiting)=="scheduled"
+            assert next(t for t in api("downloads") if t["id"]==waiting)["window"]==closed
+            print("Queue resize, priority, one-time and weekly schedules OK",flush=True)
             sys.exit(0)
         if "--crash" in sys.argv:
             for scenario in ("stable", "corrupt", "changed"):

@@ -16,7 +16,7 @@ on:
       - 'vite.config.*'
       - 'index.html'
 permissions:
-  contents: write
+  contents: read
 jobs:
   windows:
     runs-on: windows-latest
@@ -62,13 +62,12 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
           }
           python tests/video.py NOD.exe
-      - name: Save tested package on the private validation branch
-        if: github.ref == 'refs/heads/development/nod-020' && github.event.repository.private
+      - name: Package tested Windows binaries
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $release = 'src-tauri/target/release'
-          $pkg = 'NOD-0.3.5-Windows-x64'
+          $pkg = 'NOD-0.3.6-Windows-x64'
           New-Item -ItemType Directory -Path $pkg | Out-Null
           Copy-Item "$release/NOD.exe" "$pkg/NOD.exe"
           Copy-Item "$release/bundle/nsis/*.exe" $pkg
@@ -82,8 +81,10 @@ jobs:
           $env:GITHUB_SHA | Set-Content "$pkg/source.txt" -Encoding ascii
           Compress-Archive -Path "$pkg/*" -DestinationPath "$pkg.zip" -Force
           Write-Host "Validated archive SHA256 $((Get-FileHash -LiteralPath "$pkg.zip").Hash)"
-          git add -- "$pkg.zip"
-          if ($LASTEXITCODE) { exit 1 }
-          git -c user.name="NOD build" -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "Validated Windows package for $env:GITHUB_SHA [skip ci]" -- "$pkg.zip"
-          if ($LASTEXITCODE) { exit 1 }
-          git push origin HEAD:refs/heads/development/nod-020
+      - name: Retain validation archive for one day
+        uses: actions/upload-artifact@v7
+        with:
+          name: NOD-0.3.6-Windows-x64
+          path: NOD-0.3.6-Windows-x64.zip
+          retention-days: 1
+          if-no-files-found: error

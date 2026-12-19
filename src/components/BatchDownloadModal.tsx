@@ -21,6 +21,11 @@ export const BatchDownloadModal: React.FC<Props> = ({
   const [downloadSubtitles, setDownloadSubtitles] = useState(false);
   const [priority, setPriority] = useState(false);
   const [timing, setTiming] = useState("now");
+  const [name, setName] = useState("Nuit");
+  const [days, setDays] = useState(127);
+  const [from, setFrom] = useState("23:00");
+  const [until, setUntil] = useState("06:00");
+  const minutes = (time: string) => Number(time.slice(0,2))*60 + Number(time.slice(3,5));
   const [scheduled, setScheduled] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,12 +51,18 @@ export const BatchDownloadModal: React.FC<Props> = ({
         start = new Date(scheduled);
         if (!(start.getTime() > Date.now())) throw new Error("Choisissez une date de départ future.");
       }
+      const window = timing === "weekly"
+        ? { name:name.trim(), days, start:minutes(from), end:minutes(until) } : undefined;
+      if (window && (!window.name || days === 0 || from === until)) {
+        throw new Error("Indiquez un nom, au moins un jour et deux heures différentes.");
+      }
       for (const url of parsedUrls) {
         await api.startDownload({
           url,
           output_dir: outputDir.trim() || undefined,
           segments,
           priority,
+          window,
           scheduled_at: start?.toISOString(),
           download_subtitles: downloadSubtitles,
         });
@@ -74,7 +85,7 @@ export const BatchDownloadModal: React.FC<Props> = ({
   return (
     <div className="modal-backdrop" onClick={submitting ? undefined : onClose}>
       <form
-        className="modal"
+        className="modal batch-modal"
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
       >
@@ -128,6 +139,7 @@ export const BatchDownloadModal: React.FC<Props> = ({
             <select id="batch-start" className="input" disabled={submitting} value={timing} onChange={e => setTiming(e.target.value)}>
               <option value="now">Maintenant</option>
               <option value="night">Cette nuit à minuit</option>
+              <option value="weekly">Créneau hebdomadaire</option>
               <option value="custom">Date et heure…</option>
             </select>
           </div>
@@ -138,6 +150,22 @@ export const BatchDownloadModal: React.FC<Props> = ({
         </div>
         {timing === "custom" && <input aria-label="Heure de départ" className="input" type="datetime-local"
           required disabled={submitting} value={scheduled} onChange={e => setScheduled(e.target.value)} />}
+        {timing === "weekly" && <fieldset className="weekly" disabled={submitting}>
+          <legend>File récurrente</legend>
+          <div className="row">
+            <label>Nom de la file<input className="input" value={name} onChange={e=>setName(e.target.value)} required maxLength={40}/></label>
+            <label>Début<input type="time" className="input" value={from} required onChange={e=>setFrom(e.target.value)}/></label>
+            <label>Fin<input type="time" className="input" value={until} required onChange={e=>setUntil(e.target.value)}/></label>
+          </div>
+          <div className="weekdays" aria-label="Jours de départ">
+            {["Lun","Mar","Mer","Jeu","Ven","Sam","Dim"].map((day,i)=>
+              <button type="button" className="btn" key={day} aria-pressed={Boolean(days & (1<<i))}
+                onClick={()=>setDays(d=>d^(1<<i))}>{day}</button>)}
+          </div>
+          <small>{from > until ? "Fin le lendemain. " : ""}Heure locale. Les fichiers reprenables par segments
+            attendent le prochain créneau à la fermeture. Les vidéos et les autres transferts lancés finissent.
+            Chaque fichier est téléchargé une seule fois.</small>
+        </fieldset>}
         {timing !== "now" && <small>Laissez NOD ouvert pour démarrer à l’heure prévue.</small>}
         <label
           style={{

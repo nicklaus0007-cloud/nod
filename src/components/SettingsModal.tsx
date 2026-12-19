@@ -36,7 +36,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <form
-        className="modal"
+        className="modal batch-modal"
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSave}
       >
@@ -121,7 +121,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
                 />
               </div>
               <div className="field" style={{ flex: 1 }}>
-                <label>Débit HTTP total (Ko/s, vide = illimité, hors vidéo yt-dlp)</label>
+                <label>Débit partagé HTTP et vidéo (Kio/s)</label>
                 <input
                   className="input"
                   type="number"
@@ -140,6 +140,8 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved }) => {
               </div>
             </div>
 
+            <small>Vide ou 0 pour un débit illimité. Chaque vidéo yt-dlp réserve une part selon le nombre de transferts simultanés.
+              HTTP partage le reste. Mettez les vidéos en pause avant de modifier cette limite. Les outils externes peuvent dépasser ponctuellement la cible.</small>
             <div className="row">
               <div className="field" style={{ flex: 1 }}>
                 <label>Disposition capture vidéo (Chrome / Firefox / Brave)</label>
