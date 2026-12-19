@@ -355,10 +355,11 @@
     for (const u of [direct, ...(sniffed || [])]) {
       if (!u || isManifest(u)) continue;
       const link = new URL(u);
-      for (const key of [...link.searchParams.keys()]) {
-        if (/^(token|access_token|expires?|signature|sig|policy|key-pair-id|hdnts|hdnea)$/i.test(key))
-          link.searchParams.delete(key);
-      }
+      // Firefox : searchParams.keys() n'est pas itérable dans un script de contenu
+      // (l'erreur laissait le menu vide). On filtre donc le texte de la requête.
+      link.search = link.search.slice(1).split("&").filter((part) =>
+        !/^(token|access_token|expires?|signature|sig|policy|key-pair-id|hdnts|hdnea)(=|$)/i.test(part)
+      ).join("&");
       const key = link.href;
       if (seen.has(key)) continue;
       seen.add(key);
