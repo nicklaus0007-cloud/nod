@@ -11,7 +11,7 @@ use tokio::io::AsyncWriteExt;
 
 const YT_DLP: &str = "https://github.com/yt-dlp/yt-dlp/releases";
 const FFMPEG: &str = "https://www.gyan.dev/ffmpeg/builds";
-const APP: &str = "https://github.com/nicklaus0007-cloud/opendm/releases/download/nod-windows";
+const APP: &str = "https://github.com/nicklaus0007-cloud/nod/releases/download/nod-windows";
 /// Clé publique Ed25519 des mises à jour de NOD. La clé privée n'est pas dans le dépôt.
 const APP_KEY: &str = include_str!("update-key.txt");
 
