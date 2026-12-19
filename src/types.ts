@@ -48,6 +48,7 @@ export interface LinkItem {
   title: string;
   kind: string;
   duration_seconds?: number | null;
+  thumbnail?: string | null;
 }
 
 /** Liste envoyée par l'extension du navigateur. */
@@ -77,6 +78,17 @@ export interface GrabState {
 
 export type AfterAll = "nothing" | "sleep" | "shutdown" | "quit";
 export interface AfterAllState { action: AfterAll; remaining?: number | null }
+
+export interface Snapshot {
+  /** Corbeille comprise : voir `trashed_at`. */
+  tasks: DownloadTask[];
+  after_all: AfterAllState;
+  bridge: string;
+  /** Dernier signe de l'extension, en secondes Unix (0 : aucun). */
+  browser_seen: number;
+  free_bytes?: number | null;
+  held: boolean;
+}
 
 export interface ToolUpdate { messages: string[]; changed: boolean; failed: boolean }
 export interface AppRelease { version: string; sha256: string; signature: string; notes: string }
@@ -134,6 +146,17 @@ export interface DownloadTask {
   /** Lien expiré : un nouveau lien est attendu depuis la page d'origine. */
   needs_refresh?: boolean;
   page_url?: string | null;
+  embed_chapters?: boolean;
+  sponsorblock?: string | null;
+  torrent_files?: number[] | null;
+  thumbnail?: string | null;
+  duration_seconds?: number | null;
+  quality?: string | null;
+  /** Temps de transfert, pauses exclues. */
+  active_ms?: number;
+  trashed_at?: string | null;
+  group?: string | null;
+  category_key?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -160,7 +183,14 @@ export interface StartDownloadRequest {
   /** Ajout immédiat : l'adresse est analysée au démarrage du téléchargement. */
   deferred?: boolean;
   content_type?: ContentType;
+  group?: string;
+  category_key?: string;
+  thumbnail?: string;
+  duration_seconds?: number;
+  quality?: string;
 }
+
+export interface CustomCategory { name: string; extensions: string[] }
 
 export interface OpenDmConfig {
   download_dir: string;
@@ -180,6 +210,10 @@ export interface OpenDmConfig {
   subtitle_langs: string;
   intercept_min_kb: number;
   torrent_upload_kbps: number;
+  show_complete: boolean;
+  queues: WeeklyWindow[];
+  custom_categories: CustomCategory[];
+  queue_held: boolean;
 }
 
 export interface ToolStatus {

@@ -57,6 +57,10 @@ impl Default for OpenDmConfig {
             subtitle_langs: crate::models::default_subtitle_langs(),
             intercept_min_kb: 0,
             torrent_upload_kbps: crate::models::default_torrent_upload(),
+            show_complete: true,
+            queues: vec![],
+            custom_categories: vec![],
+            queue_held: false,
         }
     }
 }

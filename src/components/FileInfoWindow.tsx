@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  CheckCircle2,
   File as FileIcon,
   FileArchive,
   FileText,
   Film,
-  FolderOpen,
   Music,
   Package,
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
+import { CompleteCard } from "./CompleteWindow";
+import { categoryName, customKey } from "../format";
 import type {
   DownloadTask,
   FileCategory,
@@ -27,7 +27,8 @@ import { ExtrasPicker, NO_EXTRAS, TorrentFiles, type Extras } from "./options";
 
 type Phase = "loading" | "info" | "progress" | "complete" | "failed";
 
-type Cat = Exclude<FileCategory, "all">;
+/** Catégorie de NOD, ou « custom:nom » pour celles de l'utilisateur. */
+type Cat = Exclude<FileCategory, "all"> | `custom:${string}`;
 
 const CATEGORIES: { value: Cat; label: string }[] = [
   { value: "videos", label: "Vidéos" },
@@ -200,6 +201,8 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
   const [task, setTask] = useState<DownloadTask | null>(null);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const userEditedPath = useRef(false);
+  /** Catégorie déduite du nom : seul un autre choix est enregistré avec la tâche. */
+  const detected = useRef<Cat>("other");
   const [extras, setExtras] = useState<Extras>(NO_EXTRAS);
   const [files, setFiles] = useState<Set<number>>(new Set());
 
@@ -237,11 +240,13 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         // Firefox peut transmettre un chemin complet : on ne garde que le nom.
         const rawName = splitPath(ic.filename || ic.probe.filename || "telechargement").name;
         const name = withExt(rawName || "telechargement", container);
-        const cat: Cat =
+        const own = cfg.custom_categories?.find((c) => c.extensions.includes(extOf(name)));
+        const cat: Cat = own ? (customKey(own.name) as Cat) :
           EXT_CAT[extOf(name)] ??
           (ic.probe.content_type === "streaming_video" ? "videos" : "other");
         setIntercept(ic);
         setConfig(cfg);
+        detected.current = cat;
         setCategory(cat);
         setSavePath(joinPath(cfg.category_dirs?.[cat] || cfg.download_dir, name));
         setPhase("info");
@@ -254,6 +259,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
             const kind: Cat = EXT_CAT[extOf(main?.path ?? "")] ?? "other";
             setFiles(new Set(all.map((f) => f.index)));
             setIntercept({ ...ic, probe });
+            detected.current = kind;
             setCategory(kind);
             if (!userEditedPath.current) {
               setSavePath(joinPath(cfg.category_dirs?.[kind] || cfg.download_dir, probe.filename));
@@ -311,12 +317,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
     setError(null);
     try {
       if (remember && config.category_dirs?.[category] !== dir) {
-        const next = {
-          ...config,
-          category_dirs: { ...(config.category_dirs || {}), [category]: dir },
-        };
-        await api.updateConfig(next);
-        setConfig(next);
+        setConfig(await api.patchConfig({ category_dirs: { ...(config.category_dirs || {}), [category]: dir } }));
       }
       const created = await api.startDownload({
         // Un torrent est déjà analysé : son lien magnet suffit.
@@ -330,6 +331,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         cookies: intercept.cookies ?? undefined,
         page_url: intercept.page_url ?? undefined,
         start_paused: later,
+        category_key: category !== detected.current ? category : undefined,
         ...(intercept.probe.content_type === "streaming_video" ? extras : {}),
         torrent_files: torrent ? [...files] : undefined,
       });
@@ -351,6 +353,15 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
     api.forgetIntercept(interceptId).catch(() => {});
     await api.closeSelf();
   };
+
+  // Cette fenêtre annonce la fin du fichier : pas de seconde fenêtre.
+  useEffect(() => {
+    if (task?.id) void api.followTask(task.id).catch(() => {});
+  }, [task?.id]);
+  useEffect(() => {
+    if (phase !== "complete") return;
+    api.getConfig().then((cfg) => { if (!cfg.show_complete) void api.closeSelf(); }).catch(() => {});
+  }, [phase]);
 
   // Suivi de la tâche pendant la progression.
   useEffect(() => {
@@ -486,6 +497,9 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
                   {c.label}
                 </option>
               ))}
+              {config?.custom_categories?.map((c) => (
+                <option key={c.name} value={customKey(c.name)}>{c.name}</option>
+              ))}
             </select>
 
             <label style={S.label}>Enregistrer sous</label>
@@ -515,7 +529,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
               />
               <span>
                 Toujours utiliser ce dossier pour la catégorie «{" "}
-                {CATEGORIES.find((c) => c.value === category)?.label} »
+                {CATEGORIES.find((c) => c.value === category)?.label ?? categoryName(category)} »
               </span>
             </label>
 
@@ -581,43 +595,8 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
         : total && total > 0
           ? Math.min(100, Math.round((task.downloaded_bytes / total) * 100))
           : null;
-    const { dir } = splitPath(task.output_path);
 
-    if (phase === "complete") {
-      return (
-        <div style={S.page}>
-          <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-            <CheckCircle2 size={36} color="var(--success)" style={{ flexShrink: 0 }} />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 15, fontWeight: 600 }}>Téléchargement terminé</div>
-              <div style={{ ...S.muted, ...S.ellipsis }} title={task.filename}>
-                {task.filename}
-              </div>
-            </div>
-          </div>
-          <div style={S.kv}>
-            <span style={S.muted}>Adresse</span>
-            <span style={S.ellipsis} title={task.url}>{task.url}</span>
-            <span style={S.muted}>Taille</span>
-            <span>{formatBytes(task.total_bytes ?? task.downloaded_bytes)}</span>
-            <span style={S.muted}>Enregistré dans</span>
-            <span style={S.ellipsis} title={task.output_path}>{dir}</span>
-          </div>
-          <div style={S.buttons}>
-            <button className="btn btn-primary" onClick={() => api.openPath(task.output_path).catch((e) => setError(String(e)))}>
-              Ouvrir
-            </button>
-            <button className="btn" onClick={() => api.revealPath(task.output_path).catch((e) => setError(String(e)))}>
-              <FolderOpen size={14} /> Ouvrir le dossier
-            </button>
-            <button className="btn" onClick={() => api.closeSelf()}>
-              Fermer
-            </button>
-          </div>
-          {error && <div className="error-box">{error}</div>}
-        </div>
-      );
-    }
+    if (phase === "complete") return <CompleteCard task={task} onClose={() => void api.closeSelf()} />;
 
     const paused = task.stage === "paused";
     return (
@@ -685,7 +664,7 @@ export const FileInfoWindow: React.FC<{ interceptId: string }> = ({ interceptId 
           <button
             className="btn"
             onClick={async () => {
-              await api.removeDownload(task.id).catch(() => {});
+              await api.trashDownload(task.id).catch(() => {});
               await api.closeSelf();
             }}
           >

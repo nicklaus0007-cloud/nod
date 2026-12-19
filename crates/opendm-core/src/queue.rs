@@ -6,6 +6,7 @@ use uuid::Uuid;
 struct State {
     active: usize,
     limit: usize,
+    held: bool,
     waiting: VecDeque<(Uuid, bool)>,
 }
 
@@ -23,13 +24,30 @@ pub struct Ticket<'a> {
 impl Queue {
     pub fn new(limit: usize) -> Self {
         Self {
-            state: Mutex::new(State { active: 0, limit: limit.clamp(1,16), waiting: VecDeque::new() }),
+            state: Mutex::new(State { active: 0, limit: limit.clamp(1,16), held: false, waiting: VecDeque::new() }),
             wake: watch::channel(()).0,
         }
     }
 
     pub fn resize(&self, limit: usize) {
         self.state.lock().unwrap().limit = limit.clamp(1,16);
+        self.wake.send_replace(());
+    }
+
+    /// Suspend les départs. Les transferts en cours continuent.
+    pub fn hold(&self, held: bool) {
+        self.state.lock().unwrap().held = held;
+        self.wake.send_replace(());
+    }
+
+    /// Replace un fichier en attente : en tête des prioritaires, ou en fin de file.
+    pub fn set_priority(&self, id: Uuid, priority: bool) {
+        let mut s = self.state.lock().unwrap();
+        let Some(at) = s.waiting.iter().position(|item| item.0 == id) else { return };
+        s.waiting.remove(at);
+        let position = if priority { s.waiting.iter().take_while(|item| item.1).count() } else { s.waiting.len() };
+        s.waiting.insert(position, (id, priority));
+        drop(s);
         self.wake.send_replace(());
     }
 
@@ -46,7 +64,7 @@ impl Queue {
             if *cancel.borrow() { return None; }
             {
                 let mut s = self.state.lock().unwrap();
-                if s.active < s.limit && s.waiting.front().is_some_and(|item| item.0 == id) {
+                if !s.held && s.active < s.limit && s.waiting.front().is_some_and(|item| item.0 == id) {
                     s.waiting.pop_front();
                     s.active += 1;
                     ticket.running = true;
@@ -75,6 +93,24 @@ impl Drop for Ticket<'_> {
 mod tests {
     use super::*;
     use std::task::Poll;
+
+    #[tokio::test]
+    async fn held_queue_waits_and_order_can_change() {
+        let q = Queue::new(1);
+        q.hold(true);
+        let (_tx, rx) = watch::channel(false);
+        let (mut a, mut b) = (rx.clone(), rx.clone());
+        let late = Uuid::new_v4();
+        let mut first = Box::pin(q.enter(Uuid::new_v4(), false, &mut a));
+        let mut second = Box::pin(q.enter(late, false, &mut b));
+        assert!(matches!(futures_util::poll!(&mut first), Poll::Pending));
+        assert!(matches!(futures_util::poll!(&mut second), Poll::Pending));
+        q.set_priority(late, true);
+        q.hold(false);
+        assert!(matches!(futures_util::poll!(&mut first), Poll::Pending));
+        drop(second.await.unwrap());
+        assert!(first.await.is_some());
+    }
 
     #[tokio::test]
     async fn priority_and_resize_share_one_limit() {

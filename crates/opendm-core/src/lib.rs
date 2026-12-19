@@ -11,6 +11,7 @@ mod range_file;
 mod queue;
 pub mod schedule;
 pub mod streaming;
+pub mod thumbs;
 pub mod tools;
 pub mod torrent;
 pub mod updates;
@@ -47,6 +48,9 @@ pub struct OpenDmEngine {
     pending_batches: Arc<RwLock<VecDeque<PendingBatch>>>,
     new_batch: Arc<std::sync::atomic::AtomicBool>,
     tool_updates: Arc<tokio::sync::Mutex<()>>,
+    thumbs: PathBuf,
+    /// Dernier appel d'une extension (secondes Unix, 0 : jamais).
+    pub browser_seen: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl OpenDmEngine {
@@ -102,10 +106,11 @@ impl OpenDmEngine {
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent("NOD/0.6.0 (New Open Download)")
+            .user_agent("NOD/0.7.0 (New Open Download)")
             .build()?;
 
         let queue = Arc::new(queue::Queue::new(cfg.max_concurrent_downloads));
+        queue.hold(cfg.queue_held);
         let data = data_dir.unwrap_or_else(config::data_dir);
 
         let engine = Self {
@@ -125,6 +130,8 @@ impl OpenDmEngine {
             pending_batches: Default::default(),
             new_batch: Default::default(),
             tool_updates: Default::default(),
+            thumbs: data.join("thumbs"),
+            browser_seen: Default::default(),
         };
 
         // Window boundaries must still be enforced while a slow probe is in flight.
@@ -136,6 +143,13 @@ impl OpenDmEngine {
             }
         });
         engine.spawn_scheduler();
+        // La corbeille se vide seule après 30 jours.
+        let old = Utc::now() - chrono::Duration::days(30);
+        for task in engine.list_all().await {
+            if task.trashed_at.is_some_and(|at| at < old) {
+                engine.remove_task(task.id).await?;
+            }
+        }
         Ok(engine)
     }
 
@@ -150,10 +164,10 @@ impl OpenDmEngine {
             if let Some(tx) = self.cancel_tokens.read().await.get(&t.id) {
                 let _ = tx.send(true);
             }
+            t.touch();
             t.stage = DownloadStage::Scheduled;
             t.speed_bps = 0;
             t.eta_seconds = None;
-            t.updated_at = Utc::now();
             let _ = self.history.upsert(t);
         }
     }
@@ -213,9 +227,41 @@ impl OpenDmEngine {
         config::save_config(&new_cfg).await?;
         self.http_budget.set(new_cfg.bandwidth_limit_kbps);
         self.queue.resize(new_cfg.max_concurrent_downloads);
+        self.queue.hold(new_cfg.queue_held);
         *self.config.write().await = new_cfg;
         *self.tool_status.write().await = tools.clone();
         Ok(tools)
+    }
+
+    /// Change quelques réglages simples, sans relire les outils ni toucher aux autres.
+    pub async fn patch_config(&self, patch: serde_json::Map<String, serde_json::Value>) -> Result<OpenDmConfig> {
+        const ALLOWED: [&str; 6] = ["show_complete", "queues", "custom_categories", "category_dirs",
+            "queue_held", "bandwidth_limit_kbps"];
+        let _update = self.config_updates.lock().await;
+        let old = self.config.read().await.clone();
+        let mut value = serde_json::to_value(&old)?;
+        for (key, v) in patch {
+            anyhow::ensure!(ALLOWED.contains(&key.as_str()), "Réglage inconnu : {key}");
+            value[key] = v;
+        }
+        let new: OpenDmConfig = serde_json::from_value(value)?;
+        for (n, queue) in new.queues.iter().enumerate() {
+            queue.validate()?;
+            anyhow::ensure!(!new.queues[..n].iter().any(|q| q.name == queue.name), "Ce nom de file existe déjà");
+        }
+        for (n, c) in new.custom_categories.iter().enumerate() {
+            anyhow::ensure!(!c.name.trim().is_empty() && !c.extensions.is_empty(), "Indiquez un nom et des extensions");
+            anyhow::ensure!(!new.custom_categories[..n].iter().any(|o| o.name == c.name), "Cette catégorie existe déjà");
+        }
+        let _guard = if old.bandwidth_limit_kbps != new.bandwidth_limit_kbps {
+            Some(self.video_limits.try_write().map_err(|_| anyhow!(
+                "Mettez en pause les vidéos en cours avant de changer le débit."))?)
+        } else { None };
+        config::save_config(&new).await?;
+        self.http_budget.set(new.bandwidth_limit_kbps);
+        self.queue.hold(new.queue_held);
+        *self.config.write().await = new.clone();
+        Ok(new)
     }
 
     pub async fn get_tool_status(&self) -> ToolStatus {
@@ -403,7 +449,14 @@ impl OpenDmEngine {
         self.pending_intercepts.write().await.pop_front()
     }
 
+    /// Téléchargements, sans ceux de la corbeille.
     pub async fn list_tasks(&self) -> Vec<DownloadTask> {
+        let mut list = self.list_all().await;
+        list.retain(|t| t.trashed_at.is_none());
+        list
+    }
+
+    pub async fn list_all(&self) -> Vec<DownloadTask> {
         let map = self.tasks.read().await;
         let mut list: Vec<DownloadTask> = map.values().cloned().collect();
         list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -452,6 +505,8 @@ impl OpenDmEngine {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(&cfg.download_dir));
         tokio::fs::create_dir_all(&output_dir).await?;
+
+        let quality = req.quality.or_else(|| quality_label(&probe, req.format_id.as_deref(), req.target_container.as_deref()));
 
         // Reserve a destination while holding the same lock used for insertion.
         let mut tasks = self.tasks.write().await;
@@ -515,11 +570,19 @@ impl OpenDmEngine {
             embed_chapters: req.embed_chapters,
             sponsorblock: req.sponsorblock,
             torrent_files: req.torrent_files,
+            thumbnail: probe.thumbnail.clone().or(req.thumbnail),
+            duration_seconds: probe.duration_seconds.or(req.duration_seconds),
+            quality,
+            active_ms: 0,
+            trashed_at: None,
+            group: req.group.filter(|g| !g.trim().is_empty()),
+            category_key: req.category_key,
         };
 
         tasks.insert(id, task.clone());
         drop(tasks);
         let _ = self.history.upsert(&task);
+        self.fetch_thumbnail(&task);
 
         if !is_scheduled && !start_paused {
             let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -613,8 +676,11 @@ impl OpenDmEngine {
         task.category = category_of(&task.filename, probe);
         task.total_bytes = probe.total_bytes;
         task.supports_ranges = probe.supports_ranges;
-        task.updated_at = Utc::now();
+        if probe.thumbnail.is_some() { task.thumbnail = probe.thumbnail.clone(); }
+        task.duration_seconds = probe.duration_seconds.or(task.duration_seconds);
+        task.touch();
         let _ = self.history.upsert(task);
+        self.fetch_thumbnail(task);
         Ok(path)
     }
 
@@ -825,10 +891,10 @@ impl OpenDmEngine {
         if let Some(tx) = self.cancel_tokens.read().await.get(&id) {
             let _ = tx.send(true);
         }
+        task.touch();
         task.stage = DownloadStage::Paused;
         task.speed_bps = 0;
         task.eta_seconds = None;
-        task.updated_at = Utc::now();
         let _ = self.history.upsert(task);
         Ok(())
     }
@@ -839,6 +905,7 @@ impl OpenDmEngine {
             .await
             .ok_or_else(|| anyhow!("Tâche introuvable"))?;
 
+        anyhow::ensure!(existing.trashed_at.is_none(), "Ce fichier est dans la corbeille");
         if !matches!(existing.stage, DownloadStage::Paused | DownloadStage::Failed | DownloadStage::Scheduled) {
             return Err(anyhow!("Tâche déjà active ou terminée"));
         }
@@ -908,7 +975,7 @@ impl OpenDmEngine {
             .read()
             .await
             .values()
-            .filter(|t| t.needs_refresh && t.stage == DownloadStage::Failed)
+            .filter(|t| t.trashed_at.is_none() && t.needs_refresh && t.stage == DownloadStage::Failed)
             .cloned()
             .map(|mut t| {
                 t.cookies = None;
@@ -945,12 +1012,96 @@ impl OpenDmEngine {
         result
     }
 
+    /// Met un téléchargement à la corbeille de NOD. Les données reçues sont gardées.
+    pub async fn trash_task(&self, id: Uuid) -> Result<()> {
+        let stage = self.get_task(id).await.ok_or_else(|| anyhow!("Tâche introuvable"))?.stage;
+        if !matches!(stage, DownloadStage::Completed | DownloadStage::Failed | DownloadStage::Canceled
+            | DownloadStage::Paused) {
+            self.pause_task(id).await?;
+        }
+        self.edit_task(id, |t| t.trashed_at = Some(Utc::now())).await
+    }
+
+    pub async fn restore_task(&self, id: Uuid) -> Result<()> {
+        self.edit_task(id, |t| t.trashed_at = None).await
+    }
+
+    async fn edit_task(&self, id: Uuid, change: impl FnOnce(&mut DownloadTask)) -> Result<()> {
+        let mut tasks = self.tasks.write().await;
+        let task = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
+        change(task);
+        self.history.upsert(task)
+    }
+
+    pub async fn set_priority(&self, id: Uuid, priority: bool) -> Result<()> {
+        self.edit_task(id, |t| t.priority = priority).await?;
+        self.queue.set_priority(id, priority);
+        Ok(())
+    }
+
+    pub async fn set_category(&self, id: Uuid, key: Option<String>) -> Result<()> {
+        self.edit_task(id, |t| t.category_key = key).await
+    }
+
+    /// Déplace un fichier vers une file horaire, ou vers la file principale (`None`).
+    pub async fn set_window(&self, id: Uuid, window: Option<schedule::WeeklyWindow>) -> Result<()> {
+        if let Some(w) = &window { w.validate()?; }
+        let start = {
+            let mut tasks = self.tasks.write().await;
+            let t = tasks.get_mut(&id).ok_or_else(|| anyhow!("Tâche introuvable"))?;
+            anyhow::ensure!(t.stage != DownloadStage::Completed, "Ce fichier est déjà téléchargé");
+            t.scheduled_at = None;
+            t.window = window;
+            // Le planificateur lance ou suspend ensuite le fichier selon l'heure.
+            let start = t.window.is_none() && t.stage == DownloadStage::Scheduled;
+            if t.window.is_some() && matches!(t.stage, DownloadStage::Paused | DownloadStage::Failed) {
+                t.touch();
+                t.stage = DownloadStage::Scheduled;
+                t.error = None;
+                t.needs_refresh = false;
+            }
+            self.history.upsert(t)?;
+            start
+        };
+        if start { self.resume_task(id).await?; }
+        Ok(())
+    }
+
+    /// Garde une copie locale de l'image annoncée par le site.
+    fn fetch_thumbnail(&self, task: &DownloadTask) {
+        let Some(url) = task.thumbnail.clone() else { return };
+        let (client, path) = (self.client.clone(), thumbs::path(&self.thumbs, task.id));
+        if path.exists() { return; }
+        tokio::spawn(async move {
+            if let Err(e) = thumbs::fetch(&client, &url, &path).await {
+                tracing::debug!("Miniature indisponible : {e}");
+            }
+        });
+    }
+
+    /// Image locale d'un téléchargement, sous forme d'adresse « data: ».
+    pub async fn thumbnail(&self, id: Uuid) -> Option<String> {
+        thumbs::data_url(&thumbs::path(&self.thumbs, id)).await
+    }
+
+    /// Supprime définitivement un téléchargement de la liste, avec ses données partielles.
+    /// Le fichier terminé reste sur le disque.
     pub async fn remove_task(&self, id: Uuid) -> Result<()> {
-        if let Some(tx) = self.cancel_tokens.write().await.remove(&id) {
+        let token = self.cancel_tokens.write().await.remove(&id);
+        if let Some(tx) = &token {
             let _ = tx.send(true);
         }
         let removed = self.tasks.write().await.remove(&id);
         let _ = self.history.delete(id);
+        let _ = tokio::fs::remove_file(thumbs::path(&self.thumbs, id)).await;
+        let temp = PathBuf::from(self.config.read().await.temp_dir.clone());
+        tokio::spawn(async move {
+            // Les fichiers partiels restent ouverts tant que le transfert n'a pas rendu la main.
+            if let Some(tx) = token {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(60), tx.closed()).await;
+            }
+            remove_parts(&temp, id).await;
+        });
         if let Some(task) = removed.filter(|t| t.content_type == ContentType::Torrent) {
             // En cours, les fichiers sont encore ouverts : la fin du transfert s'en charge.
             let _ = tokio::fs::remove_dir_all(torrent_work_dir(id, std::path::Path::new(&task.output_path))).await;
@@ -970,8 +1121,8 @@ impl OpenDmEngine {
     async fn set_stage(&self, id: Uuid, stage: DownloadStage) {
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
             if matches!(t.stage, DownloadStage::Paused | DownloadStage::Scheduled | DownloadStage::Canceled) { return; }
+            t.touch();
             t.stage = stage;
-            t.updated_at = Utc::now();
             let _ = self.history.upsert(t);
         }
     }
@@ -1003,12 +1154,14 @@ impl OpenDmEngine {
                 (Some(tot), spd) if spd > 0 && tot > downloaded => Some((tot - downloaded) / spd),
                 _ => None,
             };
-            t.updated_at = Utc::now();
+            t.touch();
         }
     }
 
     async fn complete_task(&self, id: Uuid, final_size: u64, sha256: Option<String>) {
+        let mut finished = None;
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
+            t.touch();
             t.stage = DownloadStage::Completed;
             if final_size > 0 {
                 // Taille réelle du fichier final (yt-dlp ne rapporte que le dernier flux
@@ -1021,21 +1174,29 @@ impl OpenDmEngine {
             t.sha256 = sha256;
             t.speed_bps = 0;
             t.eta_seconds = Some(0);
-            t.updated_at = Utc::now();
             let _ = self.history.upsert(t);
+            finished = Some(t.clone());
         }
         self.cancel_tokens.write().await.remove(&id);
+        // Vidéo ou image sans image de présentation : NOD en tire une du fichier.
+        let path = thumbs::path(&self.thumbs, id);
+        if let Some(task) = finished.filter(|t| t.content_type != ContentType::Torrent && !path.exists()) {
+            let cfg = self.config.read().await.clone();
+            tokio::spawn(async move {
+                thumbs::extract(std::path::Path::new(&task.output_path), &path, cfg.ffmpeg_path.as_deref()).await;
+            });
+        }
     }
 
     async fn fail_task(&self, id: Uuid, msg: String) {
         if let Some(t) = self.tasks.write().await.get_mut(&id) {
             t.sha256 = None;
             t.needs_refresh = is_link_error(&msg);
+            t.touch();
             t.stage = DownloadStage::Failed;
             t.speed_bps = 0;
             t.eta_seconds = None;
             t.error = Some(msg);
-            t.updated_at = Utc::now();
             let _ = self.history.upsert(t);
         }
         self.cancel_tokens.write().await.remove(&id);
@@ -1045,6 +1206,32 @@ impl OpenDmEngine {
 /// Dossier privé d'un torrent incomplet, à côté de sa destination.
 fn torrent_work_dir(id: Uuid, output: &std::path::Path) -> PathBuf {
     output.with_file_name(format!(".nod-{id}.torrent"))
+}
+
+/// Efface les morceaux d'un téléchargement supprimé : leur nom commence par son identifiant.
+async fn remove_parts(temp: &std::path::Path, id: Uuid) {
+    let prefix = id.to_string();
+    let Ok(mut entries) = tokio::fs::read_dir(temp).await else { return };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_name().to_string_lossy().starts_with(&prefix)
+            && entry.file_type().await.is_ok_and(|t| t.is_file()) {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
+/// Qualité choisie, en court : « 1080p », « 720p 60 i/s » ou « Audio ».
+fn quality_label(probe: &ProbeResult, format: Option<&str>, container: Option<&str>) -> Option<String> {
+    if probe.content_type != ContentType::StreamingVideo { return None; }
+    let same: Vec<_> = probe.formats.iter().filter(|f| Some(f.format_id.as_str()) == format).collect();
+    let chosen = same.iter().find(|f| Some(f.ext.as_str()) == container).or(same.first())?;
+    if !chosen.has_video { return Some("Audio".into()); }
+    let size = chosen.resolution.as_deref().filter(|r| *r != "Best")?;
+    let size = size.split_once('x').map_or(size.to_string(), |(_, h)| format!("{h}p"));
+    Some(match chosen.fps {
+        Some(fps) if fps > 31.0 => format!("{size} {} i/s", fps.round()),
+        _ => size,
+    })
 }
 
 fn is_magnet(url: &str) -> bool {
@@ -1135,6 +1322,64 @@ fn adjust_extension_if_needed(filename: &str, target_container: Option<&str>) ->
             format!("{stem}.{ext}")
         }
         _ => filename.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod organize_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn trash_restore_and_purge_clean_the_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = OpenDmEngine::new_with_dirs(Some(dir.path().join("data")), Some(dir.path().join("recus"))).await.unwrap();
+        let temp = dir.path().join("data").join("temp");
+        let task = engine.start_download(StartDownloadRequest {
+            url: "https://example.invalid/a.zip".into(), deferred: true, start_paused: true,
+            group: Some("Essai".into()), ..Default::default()
+        }).await.unwrap();
+        tokio::fs::create_dir_all(&temp).await.unwrap();
+        let part = temp.join(format!("{}.data", task.id));
+        let other = temp.join("autre.data");
+        for p in [&part, &other] { tokio::fs::write(p, b"x").await.unwrap(); }
+
+        engine.trash_task(task.id).await.unwrap();
+        assert!(engine.list_tasks().await.is_empty());
+        assert_eq!(engine.list_all().await[0].group.as_deref(), Some("Essai"));
+        assert!(engine.resume_task(task.id).await.is_err());
+        engine.restore_task(task.id).await.unwrap();
+        assert_eq!(engine.list_tasks().await[0].stage, DownloadStage::Paused);
+
+        // Une file fermée (douze heures plus tard) garde le fichier planifié.
+        let now = chrono::Timelike::hour(&chrono::Local::now()) as u16;
+        let start = (now + 12) % 24 * 60;
+        let night = schedule::WeeklyWindow { name: "Nuit".into(), days: 127, start, end: start + 30 };
+        engine.set_window(task.id, Some(night)).await.unwrap();
+        assert_eq!(engine.get_task(task.id).await.unwrap().stage, DownloadStage::Scheduled);
+
+        engine.remove_task(task.id).await.unwrap();
+        for _ in 0..50 {
+            if !part.exists() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!part.exists() && other.exists());
+        assert!(engine.list_all().await.is_empty());
+    }
+
+    #[test]
+    fn working_time_ignores_waiting() {
+        let mut t: DownloadTask = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "url": "", "filename": "", "output_path": "", "content_type": "standard_file",
+            "category": "other", "stage": "queued", "downloaded_bytes": 0, "speed_bps": 0, "segments": 1,
+            "supports_ranges": true, "segment_progress": [], "download_subtitles": false,
+            "created_at": Utc::now(), "updated_at": Utc::now() - chrono::Duration::seconds(50),
+        })).unwrap();
+        t.touch();
+        assert_eq!(t.active_ms, 0);
+        t.stage = DownloadStage::DownloadingFile;
+        t.updated_at = Utc::now() - chrono::Duration::seconds(3);
+        t.touch();
+        assert!((3000..4000).contains(&t.active_ms));
     }
 }
 

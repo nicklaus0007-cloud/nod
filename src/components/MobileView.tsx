@@ -490,7 +490,7 @@ export const MobileView: React.FC<Props> = ({
                         className="btn btn-icon"
                         onClick={(e) => {
                           e.stopPropagation();
-                          api.removeDownload(t.id);
+                          api.trashDownload(t.id);
                         }}
                       >
                         <X size={14} />
@@ -614,7 +614,7 @@ export const MobileView: React.FC<Props> = ({
                     <button
                       className="btn btn-icon"
                       title="Supprimer"
-                      onClick={() => api.removeDownload(t.id)}
+                      onClick={() => api.trashDownload(t.id)}
                     >
                       <Trash2 size={14} />
                     </button>

@@ -1,5 +1,6 @@
 // Pilote la vraie fenêtre de NOD (copie portable temporaire, port et dossier à part).
-// Usage : node tests/ui.mjs <playwright/index.mjs> <NOD.exe> [--online] [--shots <dossier>]
+// Usage : node tests/ui.mjs <playwright/index.mjs> <NOD.exe> [--online] [--recycle] [--shots <dossier>]
+// --recycle : laisse un petit fichier d'essai dans la corbeille de Windows.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
@@ -35,8 +36,29 @@ async function until(what, check, ms = 20000) {
 }
 
 const body = randomBytes(300000);
+// Gros fichier servi lentement, par morceaux : la reprise et les connexions se voient.
+const BIG = 48 * 1024 * 1024;
+const logo = await readFile(new URL("../public/nod.png", import.meta.url));
+function big(req, res) {
+  const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "");
+  const start = range ? Number(range[1]) : 0;
+  const end = range?.[2] ? Math.min(Number(range[2]), BIG - 1) : BIG - 1;
+  res.writeHead(range ? 206 : 200, { "Content-Type": "application/octet-stream", "Accept-Ranges": "bytes",
+    ETag: '"gros"', "Content-Length": end - start + 1, ...(range && { "Content-Range": `bytes ${start}-${end}/${BIG}` }) });
+  if (req.method === "HEAD") return res.end();
+  let left = end - start + 1;
+  const timer = setInterval(() => {
+    const n = Math.min(left, 65536);
+    left -= n;
+    res.write(Buffer.alloc(n, 7));
+    if (!left) { clearInterval(timer); res.end(); }
+  }, 90);
+  res.on("close", () => clearInterval(timer));
+}
 const site = createServer((req, res) => {
   const path = new URL(req.url, "http://x").pathname;
+  if (path.startsWith("/gros")) return big(req, res);
+  if (path === "/mini.png") return res.setHeader("Content-Type", "image/png").end(logo);
   if (/\.(zip|pdf|png|bin)$/.test(path)) {
     res.setHeader("Content-Type", "application/octet-stream");
     return setTimeout(() => res.end(body), path.startsWith("/lent") ? 3000 : 0);
@@ -78,7 +100,7 @@ await writeFile(join(root, "portable.txt"), "");
 await writeFile(join(data, "config.json"), JSON.stringify({
   download_dir: downloads, temp_dir: join(data, "parts"), default_segments: 4, max_concurrent_downloads: 3,
   bridge_port: port, overlay_position: "top-right", overlay_remember_position: true,
-  intercept_extensions: ["zip"], auto_update_tools: false,
+  intercept_extensions: ["zip"], auto_update_tools: false, show_complete: false,
 }));
 const launch = (...args) => spawn(exe, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"], env: {
   // Profil à part : un NOD déjà ouvert utilise le profil habituel.
@@ -154,9 +176,9 @@ try {
   await shot(main, "depot-lien");
   await main.locator(".modal button[type=submit]").click();
   await finished("unique.zip");
-  await main.keyboard.press("Escape");
-  await main.locator(".modal button").first().click();
-  step("un lien déposé : analysé puis téléchargé");
+  // La fenêtre d'ajout s'est fermée : le fichier est sélectionné, ses détails sont affichés.
+  await main.locator(".panel header", { hasText: "unique.zip" }).waitFor();
+  step("un lien déposé : analysé, téléchargé et sélectionné");
 
   await until("fenêtre fermée", async () => !(await main.locator(".modal").count()));
   await drop(`${web}/un.zip\n${web}/deux.zip`);
@@ -203,6 +225,7 @@ try {
   await collect.getByRole("button", { name: "Fermer" }).click();
   step("liste envoyée par l’extension");
 
+  const invoke = (name, args) => main.evaluate(([n, a]) => window.__TAURI_INTERNALS__.invoke(n, a), [name, args]);
   const popup = async (what, action) => {
     const before = new Set(pages());
     await action();
@@ -231,11 +254,144 @@ try {
   await shot(main, "reglages");
   await main.locator(".modal button[type=submit], .modal .btn-primary").last().click();
   await until("réglages enregistrés", async () => (await api("config")).subtitle_langs === "fr");
-  const invoke = (name, args) => main.evaluate(([n, a]) => window.__TAURI_INTERNALS__.invoke(n, a), [name, args]);
   await until("démarrage automatique", () => invoke("get_autostart"));
   await invoke("set_autostart", { enabled: false });
   assert.equal(await invoke("get_autostart"), false);
   step("réglages et lancement avec Windows (activé puis retiré)");
+
+  // ---- Fenêtre principale ----
+  const row = (name) => main.locator(".row-item", { hasText: name });
+  const nav = (name) => main.locator(".side-nav .nav-item", { hasText: name });
+  const counted = (what, name, n) => until(what, async () => (await nav(name).locator("small").innerText()).trim() === String(n));
+  await main.getByRole("button", { name: "Galerie: essai" }).click();
+  assert.equal(await main.locator(".row-item").count(), 3);
+  step("la liste aspirée a son entrée dans « Listes et sites »");
+  await nav("Tous").locator("button").first().click();
+
+  await row("un.zip").click();
+  await row("deux.zip").click({ modifiers: ["Control"] });
+  await main.getByText("2 sélectionnés").waitFor();
+  await main.keyboard.press("Delete");
+  await counted("corbeille", "Corbeille", 2);
+  await main.getByRole("button", { name: "Annuler" }).click();
+  await counted("suppression annulée", "Corbeille", 0);
+  await row("un.zip").click({ button: "right" });
+  await main.getByRole("menuitem", { name: "Supprimer aussi le fichier…" }).waitFor();
+  await shot(main, "menu");
+  await main.getByRole("menuitem", { name: /^Supprimer\s*Suppr/ }).click();
+  await counted("corbeille", "Corbeille", 1);
+  await nav("Corbeille").locator("button").first().click();
+  await row("un.zip").click();
+  await shot(main, "corbeille");
+  const kept = (await invoke("list_downloads")).length;
+  await main.getByRole("button", { name: "Vider la corbeille" }).click();
+  await main.locator(".modal button[type=submit]").click();
+  await counted("corbeille vidée", "Corbeille", 0);
+  assert.equal((await invoke("list_downloads")).length, kept);
+  assert.ok((await stat(join(downloads, "un.zip"))).size, "le fichier terminé reste sur le disque");
+  step("sélection, corbeille, annulation, suppression définitive");
+  await nav("Tous").locator("button").first().click();
+
+  await main.getByRole("button", { name: "Ajouter une file horaire" }).click();
+  const soon = new Date(Date.now() + 5 * 3600e3), later = new Date(Date.now() + 6 * 3600e3);
+  const hhmm = (d) => d.toTimeString().slice(0, 5);
+  await main.getByLabel("Nom").fill("Essai nuit");
+  await main.getByLabel("Début").fill(hhmm(soon));
+  await main.getByLabel("Fin").fill(hhmm(later));
+  await main.locator(".modal button[type=submit]").click();
+  await nav("Essai nuit").waitFor();
+  await main.getByRole("button", { name: /Suspendre la file/ }).click();
+  await nav("suspendue").waitFor();
+  await invoke("start_download", { request: { url: web + "/attente.zip", deferred: true } });
+  await row("attente.zip").getByText("File suspendue").waitFor();
+  await sleep(1200);
+  assert.equal((await tasks()).find((t) => t.filename === "attente.zip").stage, "queued");
+  await row("attente.zip").click({ button: "right" });
+  await main.getByRole("menuitem", { name: "Déplacer vers la file" }).click();
+  await main.getByRole("menuitem", { name: /Essai nuit/ }).click();
+  await until("fichier planifié", async () => (await tasks()).find((t) => t.filename === "attente.zip").stage === "scheduled");
+  await main.getByRole("button", { name: "Démarrer la file" }).click();
+  await row("attente.zip").click({ button: "right" });
+  await main.getByRole("menuitem", { name: "Déplacer vers la file" }).click();
+  await main.getByRole("menuitem", { name: "File principale" }).click();
+  await finished("attente.zip");
+  step("files : suspendre, planifier, déplacer, démarrer");
+
+  await main.getByRole("button", { name: "Ajouter une catégorie" }).click();
+  await main.getByLabel("Nom").fill("Notices");
+  await main.getByLabel(/Types de fichiers/).fill("pdf, .epub");
+  await main.locator(".modal button[type=submit]").click();
+  await main.locator(".heading h1", { hasText: "Notices" }).waitFor();
+  assert.equal(await main.locator(".row-item").count(), 1);
+  await nav("Tous").locator("button").first().click();
+  await main.keyboard.press("Control+k");
+  await main.keyboard.type("deux");
+  await until("recherche", async () => (await main.locator(".row-item").count()) === 1);
+  await main.keyboard.press("Escape");
+  step("catégorie personnelle et recherche Ctrl+K");
+
+  await invoke("patch_config", { patch: { show_complete: true } });
+  await invoke("start_download", { request: { url: web + "/gros-film.bin", deferred: true, filename: "gros-film.bin",
+    thumbnail: web + "/mini.png", duration_seconds: 734, quality: "1080p" } });
+  await row("gros-film.bin").click();
+  await row("gros-film.bin").locator(".thumb img").waitFor();
+  await until("connexions visibles", async () => (await main.locator(".segments > div").count()) > 3 &&
+    /Mo\/s|Ko\/s/.test(await main.locator(".segments").innerText()));
+  await sleep(2500);
+  const mini = await popup("mini-fenêtre", () => main.getByRole("button", { name: "Mini-fenêtre" }).click());
+  await mini.getByText("gros-film.bin").waitFor();
+  await mini.locator(".thumb img").waitFor();
+  await shot(mini, "mini");
+  await shot(main, "principale-sombre");
+  await main.getByRole("tab", { name: "Débit" }).click();
+  await shot(main, "debit");
+  await main.getByRole("tab", { name: "Infos" }).click();
+  await shot(main, "infos");
+  await main.getByRole("tab", { name: "Connexions" }).click();
+  await main.getByRole("button", { name: "Passer en mode clair" }).click();
+  await shot(main, "principale-claire");
+  await main.getByRole("button", { name: "Passer en mode sombre" }).click();
+  await main.getByRole("button", { name: "Afficher en vignettes" }).click();
+  await main.locator(".card").first().waitFor();
+  await shot(main, "vignettes");
+  await main.getByRole("button", { name: "Afficher en liste" }).click();
+  const cdp = await main.context().newCDPSession(main);
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 620, height: 640, deviceScaleFactor: 1, mobile: false });
+  await sleep(400);
+  assert.ok(await main.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "pas de débordement en fenêtre étroite");
+  await shot(main, "etroite");
+  await cdp.send("Emulation.clearDeviceMetricsOverride");
+  await mini.getByRole("button", { name: "Fermer" }).click().catch(() => {});
+  step("miniature, connexions, débit, mini-fenêtre");
+
+  const ended = await until("fenêtre de fin", async () => {
+    for (const p of pages()) if (p !== main && await p.locator(".complete").count()) return p;
+  }, 40000);
+  await ended.getByRole("heading", { name: "gros-film.bin" }).waitFor();
+  // Le fichier précédent peut s'être terminé juste après l'activation de la fenêtre.
+  const names = (await invoke("finished_tasks")).map((t) => t.filename);
+  assert.equal(names.at(-1), "gros-film.bin");
+  assert.equal(new Set(names).size, names.length);
+  assert.match(await ended.locator("section p").innerText(), /48 Mo · terminé en .+ · moyenne .+\/s/);
+  await shot(ended, "fin");
+  await invoke("start_download", { request: { url: web + "/suivant.zip", deferred: true } });
+  await ended.getByRole("heading", { name: "suivant.zip" }).waitFor();
+  await ended.getByText(`${names.length + 1} / ${names.length + 1}`).waitFor();
+  assert.equal(pages().length, 2);
+  await ended.getByLabel("Ne plus afficher").check();
+  await until("réglage enregistré", async () => (await api("config")).show_complete === false);
+  await ended.getByRole("button", { name: "Fermer" }).click().catch(() => {});
+  await until("fenêtre fermée", () => pages().length === 1);
+  step("fenêtre de fin unique, deux fichiers, puis désactivée");
+
+  if (flags.includes("--recycle")) {
+    await row("suivant.zip").click({ button: "right" });
+    await main.getByRole("menuitem", { name: "Supprimer aussi le fichier…" }).click();
+    await main.locator(".modal button[type=submit]").click();
+    await counted("corbeille", "Corbeille", 1);
+    await assert.rejects(stat(join(downloads, "suivant.zip")));
+    step("fichier envoyé à la corbeille de Windows");
+  }
 
   if (online) {
     const report = await invoke("update_tools");
@@ -247,6 +403,18 @@ try {
     const list = await invoke("collect_playlist", { url: "https://www.youtube.com/playlist?list=PLFs4vir_WsTwEd-nJgVJCZPNL3HALHHpF" });
     assert.ok(list.items.length > 3 && list.items[0].title, JSON.stringify(list).slice(0, 300));
     step(`playlist YouTube : « ${list.title} », ${list.items.length} vidéos`);
+    const url = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+    const video = (await invoke("probe_url", { url })).formats[0];
+    const added = await invoke("start_download", { request: { url, format_id: video.format_id, target_container: video.ext } });
+    await nav("Tous").locator("button").first().click();
+    const line = row(added.filename);
+    await line.locator(".thumb img").waitFor({ timeout: 30000 });
+    assert.match(await line.locator(".thumb small").innerText(), /^0:1\d$/);
+    assert.match(await line.innerText(), /youtube\.com · \d+p/);
+    await finished(added.filename);
+    await line.click();
+    await shot(main, "youtube");
+    step("vidéo YouTube : miniature, durée et qualité affichées");
     console.log("    NOD :", JSON.stringify(await invoke("check_app_update")));
   }
 

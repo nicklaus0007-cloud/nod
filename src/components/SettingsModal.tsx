@@ -234,6 +234,9 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onSaved, release, onRe
                 <label className="check"><input type="checkbox" checked={cfg.notify}
                   onChange={(e) => setCfg({ ...cfg, notify: e.target.checked })} />
                   Afficher une notification à la fin d’un téléchargement</label>
+                <label className="check"><input type="checkbox" checked={cfg.show_complete}
+                  onChange={(e) => setCfg({ ...cfg, show_complete: e.target.checked })} />
+                  Ouvrir la fenêtre « Téléchargement terminé » à la fin d’un fichier</label>
                 <label className="check"><input type="checkbox" checked={cfg.auto_update_tools}
                   onChange={(e) => setCfg({ ...cfg, auto_update_tools: e.target.checked })} />
                   Mettre à jour yt-dlp et FFmpeg automatiquement, et signaler les nouvelles versions de NOD</label>

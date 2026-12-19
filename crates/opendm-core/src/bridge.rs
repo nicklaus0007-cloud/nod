@@ -25,7 +25,7 @@ fn extension_origin(origin: &str) -> bool {
         .and_then(|id| Uuid::parse_str(id).ok()).is_some()
 }
 
-async fn local_only(req: Request, next: Next) -> Result<Response, StatusCode> {
+async fn local_only(State(engine): State<OpenDmEngine>, req: Request, next: Next) -> Result<Response, StatusCode> {
     let headers = req.headers();
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     if !host.strip_prefix("127.0.0.1:").is_some_and(|p| p.parse::<u16>().is_ok()) {
@@ -45,6 +45,9 @@ async fn local_only(req: Request, next: Next) -> Result<Response, StatusCode> {
         || (path.starts_with("/api/downloads/") && path.ends_with("/refresh"));
     if !browser_route && !controller(headers) {
         return Err(StatusCode::FORBIDDEN);
+    }
+    if browser_route && !controller(headers) {
+        engine.browser_seen.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
     }
     let mut response = next.run(req).await;
     response.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -87,7 +90,7 @@ pub fn build_router(engine: OpenDmEngine) -> Router {
             .allow_origin(AllowOrigin::predicate(|origin, _| extension_origin(origin.to_str().unwrap_or(""))))
             .allow_methods([Method::GET, Method::POST, Method::PUT])
             .allow_headers([header::CONTENT_TYPE]))
-        .layer(middleware::from_fn(local_only))
+        .layer(middleware::from_fn_with_state(engine.clone(), local_only))
         .with_state(engine)
 }
 

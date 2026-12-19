@@ -10,8 +10,10 @@ import type {
   DownloadTask,
   OpenDmConfig,
   ProbeResult,
+  Snapshot,
   StartDownloadRequest,
   ToolStatus,
+  WeeklyWindow,
 } from "./types";
 
 const BRIDGE_BASE = "http://127.0.0.1:45678/api";
@@ -38,6 +40,38 @@ async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   async bridgeStatus(): Promise<string> { return invoke("bridge_status"); },
   async showMonitor(): Promise<void> { return invoke("show_monitor"); },
+
+  /** État complet de la fenêtre principale. */
+  async snapshot(): Promise<Snapshot> {
+    if (isTauri()) return invoke("snapshot");
+    return { tasks: await httpJson<DownloadTask[]>("/downloads"), after_all: { action: "nothing" },
+      bridge: "", browser_seen: 0, free_bytes: null, held: false };
+  },
+  /** Change seulement les réglages indiqués. */
+  async patchConfig(patch: Partial<OpenDmConfig>): Promise<OpenDmConfig> {
+    if (isTauri()) return invoke("patch_config", { patch });
+    const config = { ...(await this.getConfig()), ...patch };
+    await this.updateConfig(config);
+    return config;
+  },
+  async trashDownload(id: string, withFile = false): Promise<void> {
+    if (isTauri()) return invoke("trash_download", { id, withFile });
+    return httpJson(`/downloads/${id}`, { method: "DELETE" });
+  },
+  async restoreDownload(id: string): Promise<void> { return invoke("restore_download", { id }); },
+  async setTaskQueue(id: string, window: WeeklyWindow | null): Promise<void> { return invoke("set_task_queue", { id, window }); },
+  async setTaskPriority(id: string, priority: boolean): Promise<void> { return invoke("set_task_priority", { id, priority }); },
+  async setTaskCategory(id: string, key: string | null): Promise<void> { return invoke("set_task_category", { id, key }); },
+  async thumbnail(id: string): Promise<string | null> { return invoke("thumbnail", { id }); },
+  async openSourcePage(id: string): Promise<void> { return invoke("open_source_page", { id }); },
+  /** Cette fenêtre annonce elle-même la fin de ce téléchargement. */
+  async followTask(id: string | null): Promise<void> {
+    if (isTauri()) return invoke("follow_task", { id });
+  },
+  async finishedTasks(): Promise<DownloadTask[]> { return invoke("finished_tasks"); },
+  async showSelf(): Promise<void> { return invoke("show_self"); },
+  async dragSelf(): Promise<void> { return invoke("drag_self"); },
+
   async getToolStatus(): Promise<ToolStatus> {
     if (isTauri()) return invoke("get_tool_status");
     return httpJson("/tools");
@@ -93,6 +127,7 @@ export const api = {
     return httpJson(`/downloads/${id}/resume`, { method: "POST" });
   },
 
+  /** Suppression définitive, avec les données incomplètes. */
   async removeDownload(id: string): Promise<void> {
     if (isTauri()) return invoke("remove_download", { id });
     return httpJson(`/downloads/${id}`, { method: "DELETE" });

@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { X, ListPlus } from "lucide-react";
 import { api } from "../api";
+import { queueText } from "../format";
+import type { WeeklyWindow } from "../types";
 
 interface Props {
   defaultDownloadDir: string;
@@ -8,6 +10,8 @@ interface Props {
   onClose: () => void;
   onBatchStarted: () => void;
   initialText?: string;
+  /** Files horaires enregistrées. */
+  queues?: WeeklyWindow[];
 }
 
 export const BatchDownloadModal: React.FC<Props> = ({
@@ -16,6 +20,7 @@ export const BatchDownloadModal: React.FC<Props> = ({
   onClose,
   onBatchStarted,
   initialText = "",
+  queues = [],
 }) => {
   const [urlsText, setUrlsText] = useState(initialText);
   const [outputDir, setOutputDir] = useState(defaultDownloadDir);
@@ -54,8 +59,9 @@ export const BatchDownloadModal: React.FC<Props> = ({
         if (!(start.getTime() > Date.now())) throw new Error("Choisissez une date de départ future.");
       }
       const window = timing === "weekly"
-        ? { name:name.trim(), days, start:minutes(from), end:minutes(until) } : undefined;
-      if (window && (!window.name || days === 0 || from === until)) {
+        ? { name:name.trim(), days, start:minutes(from), end:minutes(until) }
+        : queues.find((q) => "queue:" + q.name === timing);
+      if (timing === "weekly" && (!window?.name || days === 0 || from === until)) {
         throw new Error("Indiquez un nom, au moins un jour et deux heures différentes.");
       }
       for (const url of parsedUrls) {
@@ -141,6 +147,7 @@ export const BatchDownloadModal: React.FC<Props> = ({
           <div className="field" style={{flex:1}}>
             <label htmlFor="batch-start">Départ du lot</label>
             <select id="batch-start" className="input" disabled={submitting} value={timing} onChange={e => setTiming(e.target.value)}>
+              {queues.map((q) => <option key={q.name} value={"queue:" + q.name}>File « {q.name} » ({queueText(q)})</option>)}
               <option value="now">Maintenant</option>
               <option value="night">Cette nuit à minuit</option>
               <option value="weekly">Créneau hebdomadaire</option>

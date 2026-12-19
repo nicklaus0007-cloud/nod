@@ -117,6 +117,59 @@ pub fn notify(title: &str, text: &str, on_click: impl Fn() + Send + 'static) -> 
     }
 }
 
+/// Place libre sur le disque d'un dossier, en octets.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: chaîne terminée par zéro ; les deux pointeurs nuls sont acceptés par l'API.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        (ok != 0).then_some(free)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// Envoie un fichier ou un dossier dans la corbeille de Windows.
+pub fn recycle(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::*;
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        // La liste de chemins se termine par deux zéros.
+        let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+        // SAFETY: la structure est faite d'entiers et de pointeurs, pour lesquels zéro est valide.
+        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        // Windows prévient si le disque n'a pas de corbeille, au lieu d'effacer sans rien dire.
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+        // SAFETY: `from` vit pendant tout l'appel.
+        let code = unsafe { SHFileOperationW(&mut op) };
+        if code != 0 {
+            return Err(format!("Suppression du fichier impossible (code {code})"));
+        }
+        if op.fAnyOperationsAborted != 0 {
+            return Err("Suppression du fichier annulée".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Réservé à Windows".into())
+    }
+}
+
 /// Repousse la mise en veille automatique tant que des téléchargements sont en cours.
 pub fn keep_awake() {
     #[cfg(windows)]

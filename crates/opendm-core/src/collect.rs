@@ -89,6 +89,12 @@ fn flatten(node: &serde_json::Value, out: &mut Vec<LinkItem>) {
         title: title.to_string(),
         kind: "stream".into(),
         duration_seconds: node.get("duration").and_then(|v| v.as_f64()),
+        // La plus petite image assez large pour la liste.
+        thumbnail: node.get("thumbnails").and_then(|v| v.as_array()).and_then(|all| {
+            let width = |t: &serde_json::Value| t.get("width").and_then(|w| w.as_u64()).unwrap_or(0);
+            all.iter().filter(|t| width(t) >= 160).min_by_key(|t| width(t)).or(all.last())
+                .and_then(|t| t.get("url")?.as_str()).map(str::to_string)
+        }),
     });
 }
 
@@ -260,7 +266,7 @@ pub fn extract(page: &Url, html: &str) -> (String, Vec<LinkItem>) {
             ("page", Some(kind)) => kind,
             (kind, _) => kind,
         };
-        items.push(LinkItem { url: url.to_string(), title: label, kind: kind.into(), duration_seconds: None });
+        items.push(LinkItem { url: url.to_string(), title: label, kind: kind.into(), duration_seconds: None, thumbnail: None });
     };
     for a in doc.select(&select("a[href], area[href]")) {
         let label = clean(&a.text().collect::<String>());

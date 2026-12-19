@@ -144,6 +144,13 @@ mod tests {
             embed_chapters: false,
             sponsorblock: None,
             torrent_files: None,
+            thumbnail: None,
+            duration_seconds: None,
+            quality: None,
+            active_ms: 0,
+            trashed_at: None,
+            group: None,
+            category_key: None,
         };
 
         store.upsert(&task).unwrap();

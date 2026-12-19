@@ -1,6 +1,6 @@
 [package]
 name = "opendm-app"
-version = "0.6.0"
+version = "0.7.0"
 description = "NOD — New Open Download"
 authors = ["NOD"]
 edition = "2021"
@@ -26,4 +26,4 @@ tauri-plugin-dialog = "2"
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8.1"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_Registry", "Win32_UI_Shell"] }

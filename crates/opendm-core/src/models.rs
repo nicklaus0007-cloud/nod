@@ -146,6 +146,39 @@ pub struct DownloadTask {
     pub sponsorblock: Option<String>,
     #[serde(default)]
     pub torrent_files: Option<Vec<usize>>,
+    /// Image de présentation annoncée par le site. NOD en garde une copie locale.
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+    #[serde(default)]
+    pub duration_seconds: Option<f64>,
+    /// Qualité choisie, pour l'affichage (« 1080p », « Audio »…).
+    #[serde(default)]
+    pub quality: Option<String>,
+    /// Temps passé à télécharger, pauses et attentes exclues.
+    #[serde(default)]
+    pub active_ms: u64,
+    /// Date de mise à la corbeille de NOD.
+    #[serde(default)]
+    pub trashed_at: Option<DateTime<Utc>>,
+    /// Playlist, page ou site d'où vient le fichier.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Catégorie choisie par l'utilisateur, prioritaire sur celle du type de fichier.
+    #[serde(default)]
+    pub category_key: Option<String>,
+}
+
+impl DownloadTask {
+    /// Date la tâche et compte le temps écoulé si elle travaillait. À appeler avant de
+    /// changer d'étape.
+    pub(crate) fn touch(&mut self) {
+        let now = Utc::now();
+        if matches!(self.stage, DownloadStage::DownloadingFile | DownloadStage::ProcessingStream
+            | DownloadStage::AssemblingAndMuxing | DownloadStage::PostProcessing) {
+            self.active_ms += (now - self.updated_at).num_milliseconds().max(0) as u64;
+        }
+        self.updated_at = now;
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -184,6 +217,24 @@ pub struct StartDownloadRequest {
     /// Type déjà connu (vidéo d'une playlist), utile seulement avec `deferred`.
     #[serde(default)]
     pub content_type: Option<ContentType>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub category_key: Option<String>,
+    /// Présentation déjà connue (playlist), utile seulement avec `deferred`.
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+    #[serde(default)]
+    pub duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub quality: Option<String>,
+}
+
+/// Catégorie ajoutée par l'utilisateur, reconnue à ses extensions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomCategory {
+    pub name: String,
+    pub extensions: Vec<String>,
 }
 
 /// Nouveau lien fourni par l'extension pour un téléchargement dont le lien a expiré.
@@ -231,6 +282,17 @@ pub struct OpenDmConfig {
     /// Débit d'envoi maximal des torrents en Kio/s (0 : illimité).
     #[serde(default = "default_torrent_upload")]
     pub torrent_upload_kbps: u64,
+    /// Fenêtre « Téléchargement terminé ».
+    #[serde(default = "enabled")]
+    pub show_complete: bool,
+    /// Files horaires proposées dans la fenêtre principale.
+    #[serde(default)]
+    pub queues: Vec<crate::schedule::WeeklyWindow>,
+    #[serde(default)]
+    pub custom_categories: Vec<CustomCategory>,
+    /// File suspendue : aucun nouveau transfert ne démarre.
+    #[serde(default)]
+    pub queue_held: bool,
 }
 
 pub(crate) fn enabled() -> bool {
@@ -291,6 +353,8 @@ pub struct LinkItem {
     pub kind: String,
     #[serde(default)]
     pub duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub thumbnail: Option<String>,
 }
 
 /// Liste envoyée par l'extension, à présenter dans la fenêtre principale.

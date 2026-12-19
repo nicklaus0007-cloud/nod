@@ -13,7 +13,8 @@ import {
   Clock,
 } from "lucide-react";
 import { api } from "../api";
-import type { DownloadTask, PendingIntercept, ProbeResult } from "../types";
+import { STAGES, percent, queueText } from "../format";
+import type { DownloadTask, PendingIntercept, ProbeResult, WeeklyWindow } from "../types";
 import { ExtrasPicker, NO_EXTRAS, TorrentFiles, type Extras } from "./options";
 
 export type WorkflowStep = "select" | "confirm" | "progress" | "complete";
@@ -27,6 +28,9 @@ interface Props {
   onCollect?: (url: string) => void;
   defaultDownloadDir: string;
   defaultSegments: number;
+  queues?: WeeklyWindow[];
+  /** Reçoit le téléchargement lancé : la fenêtre se ferme aussitôt. */
+  onStarted?: (task: DownloadTask) => void;
   onClose: () => void;
   onTasksChanged: () => void;
 }
@@ -64,6 +68,8 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
   onCollect,
   defaultDownloadDir,
   defaultSegments,
+  queues = [],
+  onStarted,
   onClose,
   onTasksChanged,
 }) => {
@@ -91,6 +97,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
   const [priority, setPriority] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [scheduledAt, setScheduledAt] = useState("");
+  const [queue, setQueue] = useState("");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -100,7 +107,6 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
   const [showDetails, setShowDetails] = useState(true);
   const [copied, setCopied] = useState(false);
   const [expectedSha256, setExpectedSha256] = useState("");
-  const [hideCompleteNextTime, setHideCompleteNextTime] = useState(false);
 
   // Poll active task during Step 3 (progress) and Step 4 (complete)
   useEffect(() => {
@@ -115,12 +121,8 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
         if (found) {
           setTask(found);
           if (step === "progress" && found.stage === "completed") {
-            if (hideCompleteNextTime) {
-              onClose();
-            } else {
-              // Transition Step 3 -> Step 4 automatically!
-              setStep("complete");
-            }
+            // Transition Step 3 -> Step 4 automatically!
+            setStep("complete");
           }
         }
       } catch {
@@ -134,7 +136,14 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
       active = false;
       clearInterval(timer);
     };
-  }, [taskId, step, hideCompleteNextTime, onClose]);
+  }, [taskId, step]);
+
+  // Cette fenêtre annonce la fin du fichier : pas de seconde fenêtre.
+  useEffect(() => {
+    if (!taskId) return;
+    void api.followTask(taskId).catch(() => {});
+    return () => void api.followTask(null).catch(() => {});
+  }, [taskId]);
 
   // Step 1: Probe URL
   const handleProbe = async () => {
@@ -187,6 +196,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
       const created = await api.startDownload({
         url: url.trim(),
         priority,
+        window: showSchedule ? undefined : queues.find((q) => q.name === queue),
         page_url: initialIntercept?.page_url ?? undefined,
         filename: filename.trim() || undefined,
         output_dir: outputDir.trim() || undefined,
@@ -206,6 +216,11 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
             : undefined,
       });
       onTasksChanged();
+      if (onStarted) {
+        onStarted(created);
+        onClose();
+        return;
+      }
       setTaskId(created.id);
       setTask(created);
 
@@ -222,15 +237,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
     }
   };
 
-  const pct =
-    task?.stage === "completed"
-      ? 100
-      : task?.total_bytes && task.total_bytes > 0
-        ? Math.min(
-            100,
-            Math.round((task.downloaded_bytes / task.total_bytes) * 100)
-          )
-        : 0;
+  const pct = Math.round((task && percent(task)) ?? 0);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -294,9 +301,9 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                     flexDirection: "column",
                     gap: 6,
                     padding: 4,
-                    background: "#0f172a",
+                    background: "var(--bg)",
                     borderRadius: 8,
-                    border: "1px solid #334155",
+                    border: "1px solid var(--border)",
                   }}
                 >
                   {probe.formats.map((f) => (
@@ -412,6 +419,15 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
               <input type="checkbox" checked={priority} onChange={e => setPriority(e.target.checked)} />
               Prioritaire dans la file d’attente
             </label>
+            {!showSchedule && queues.length > 0 && (
+              <div className="field">
+                <label htmlFor="workflow-queue">File</label>
+                <select id="workflow-queue" className="input" value={queue} onChange={(e) => setQueue(e.target.value)}>
+                  <option value="">Principale, dès que possible</option>
+                  {queues.map((q) => <option key={q.name} value={q.name}>{q.name} ({queueText(q)})</option>)}
+                </select>
+              </div>
+            )}
             {showSchedule && (
               <div className="field">
                 <label>Planifier pour plus tard</label>
@@ -467,8 +483,8 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
 
             <div
               style={{
-                background: "#0f172a",
-                border: "1px solid #334155",
+                background: "var(--bg)",
+                border: "1px solid var(--border)",
                 borderRadius: 8,
                 padding: 12,
                 fontSize: 12,
@@ -477,7 +493,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                 gap: "6px 12px",
               }}
             >
-              <span style={{ color: "#94a3b8" }}>URL</span>
+              <span style={{ color: "var(--text-muted)" }}>URL</span>
               <span
                 style={{
                   overflow: "hidden",
@@ -489,36 +505,28 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                 {task.url}
               </span>
 
-              <span style={{ color: "#94a3b8" }}>État</span>
+              <span style={{ color: "var(--text-muted)" }}>État</span>
               <span style={{ color: "var(--accent)", fontWeight: 600 }}>
-                {task.stage === "downloading_file"
-                  ? "Réception des données..."
-                  : task.stage === "assembling_and_muxing"
-                    ? "Assemblage et Muxing..."
-                    : task.stage === "paused"
-                      ? "En pause"
-                      : task.stage === "failed"
-                        ? `Erreur : ${task.error ?? ""}`
-                        : task.stage}
+                {task.stage === "failed" ? `Erreur : ${task.error ?? ""}` : STAGES[task.stage]}
               </span>
 
-              <span style={{ color: "#94a3b8" }}>Taille du fichier</span>
+              <span style={{ color: "var(--text-muted)" }}>Taille du fichier</span>
               <span>{formatBytes(task.total_bytes)}</span>
 
-              <span style={{ color: "#94a3b8" }}>Téléchargés</span>
+              <span style={{ color: "var(--text-muted)" }}>Téléchargés</span>
               <span>
                 {formatBytes(task.downloaded_bytes)} ({pct} %)
               </span>
 
-              <span style={{ color: "#94a3b8" }}>Vitesse (bande passante)</span>
-              <span style={{ color: "#4ade80", fontWeight: 600 }}>
+              <span style={{ color: "var(--text-muted)" }}>Vitesse (bande passante)</span>
+              <span style={{ color: "var(--success)", fontWeight: 600 }}>
                 {task.speed_bps > 0 ? `${formatBytes(task.speed_bps)}/s` : "—"}
               </span>
 
-              <span style={{ color: "#94a3b8" }}>Temps restant</span>
+              <span style={{ color: "var(--text-muted)" }}>Temps restant</span>
               <span>{formatEta(task.eta_seconds)}</span>
 
-              <span style={{ color: "#94a3b8" }}>Reprise supportée</span>
+              <span style={{ color: "var(--text-muted)" }}>Reprise supportée</span>
               <span>{task.supports_ranges ? "Oui" : "Non"}</span>
             </div>
 
@@ -562,7 +570,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                   type="button"
                   className="btn"
                   onClick={async () => {
-                    await api.removeDownload(task.id);
+                    await api.trashDownload(task.id).catch(() => {});
                     onTasksChanged();
                     onClose();
                   }}
@@ -574,7 +582,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
 
             {showDetails && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ fontSize: 11, color: "#94a3b8", textAlign: "center" }}>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", textAlign: "center" }}>
                   {task.segment_progress.length} blocs · {task.segments} connexions maximum
                 </div>
 
@@ -584,10 +592,10 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                     display: "flex",
                     gap: 2,
                     height: 12,
-                    background: "#0f172a",
+                    background: "var(--bg)",
                     padding: 2,
                     borderRadius: 4,
-                    border: "1px solid #334155",
+                    border: "1px solid var(--border)",
                   }}
                 >
                   {(task.segment_progress.length > 0
@@ -610,7 +618,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                         key={seg.index}
                         style={{
                           flex: 1,
-                          background: "#1e293b",
+                          background: "var(--bg-hover)",
                           borderRadius: 2,
                           overflow: "hidden",
                         }}
@@ -634,9 +642,9 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                     style={{
                       maxHeight: 140,
                       overflowY: "auto",
-                      border: "1px solid #334155",
+                      border: "1px solid var(--border)",
                       borderRadius: 6,
-                      background: "#0f172a",
+                      background: "var(--bg)",
                     }}
                   >
                     <table
@@ -647,7 +655,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                       }}
                     >
                       <thead>
-                        <tr style={{ color: "#94a3b8", textAlign: "left" }}>
+                        <tr style={{ color: "var(--text-muted)", textAlign: "left" }}>
                           <th style={{ padding: "5px 8px" }}>N.</th>
                           <th style={{ padding: "5px 8px" }}>Téléchargés</th>
                           <th style={{ padding: "5px 8px" }}>Info</th>
@@ -657,7 +665,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                         {task.segment_progress.map((seg) => (
                           <tr
                             key={seg.index}
-                            style={{ borderTop: "1px solid #1e293b" }}
+                            style={{ borderTop: "1px solid var(--bg-hover)" }}
                           >
                             <td style={{ padding: "4px 8px" }}>{seg.index}</td>
                             <td style={{ padding: "4px 8px" }}>
@@ -682,7 +690,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
           <>
             <div className="modal-header">
               <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <CheckCircle2 size={18} color="#22c55e" />
+                <CheckCircle2 size={18} color="var(--success)" />
                 Téléchargement terminé
               </span>
               <button type="button" className="btn btn-icon" onClick={onClose}>
@@ -690,7 +698,7 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
               </button>
             </div>
 
-            <div style={{ fontSize: 13, color: "#cbd5e1" }}>
+            <div style={{ fontSize: 13, color: "var(--text)" }}>
               Téléchargés :{" "}
               <strong>{formatBytes(task.downloaded_bytes)}</strong> (
               {task.downloaded_bytes.toLocaleString("fr-FR")} octets)
@@ -744,24 +752,6 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
               </div>
             )}
 
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 12,
-                color: "#94a3b8",
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={hideCompleteNextTime}
-                onChange={(e) => setHideCompleteNextTime(e.target.checked)}
-              />
-              Ne plus afficher cette fenêtre
-            </label>
-
             <div className="row" style={{ justifyContent: "space-between" }}>
               <button
                 type="button"
@@ -775,10 +765,16 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
                 <Copy size={14} />
                 {copied ? "Chemin copié !" : "Copier le chemin"}
               </button>
-              <button type="button" className="btn btn-primary" onClick={onClose}>
-                Fermer
-              </button>
+              <div className="row">
+                <button type="button" className="btn" onClick={() => api.revealPath(task.output_path).catch((e) => setError(String(e)))}>
+                  <FolderOpen size={14} /> Ouvrir le dossier
+                </button>
+                <button type="button" className="btn btn-primary" onClick={() => api.openPath(task.output_path).catch((e) => setError(String(e)))}>
+                  Ouvrir
+                </button>
+              </div>
             </div>
+            {error && <div className="error-box">{error}</div>}
           </>
         )}
       </div>

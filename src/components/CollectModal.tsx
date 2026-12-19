@@ -201,6 +201,11 @@ export const CollectModal: React.FC<Props> = ({
           format_id: stream ? format.format : undefined,
           target_container: stream ? format.ext : undefined,
           ...(stream ? extras : {}),
+          group: title.trim() || hostOf(url) || undefined,
+          thumbnail: item.thumbnail ?? undefined,
+          duration_seconds: item.duration_seconds ?? undefined,
+          quality: !stream ? undefined : /^\d+$/.test(quality) ? `${quality}p max` :
+            ["mp3", "m4a", "opus", "flac"].includes(quality) ? "Audio" : undefined,
           ...(mode === "playlist" ? {} : { referrer: url, page_url: url }),
           user_agent: batch?.user_agent ?? undefined,
           // Les cookies de la page ne partent que vers le même site.

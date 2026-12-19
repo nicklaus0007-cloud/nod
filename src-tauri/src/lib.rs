@@ -32,6 +32,10 @@ struct AppState {
     after_all: Mutex<system::AfterAllState>,
     /// Lancé avec Windows et jamais encore affiché.
     hidden_start: std::sync::atomic::AtomicBool,
+    /// Téléchargement déjà suivi par une fenêtre, par nom de fenêtre : elle annonce sa fin.
+    followed: Mutex<HashMap<String, Uuid>>,
+    /// Fichiers terminés à présenter dans la fenêtre de fin.
+    finished: Mutex<Vec<Uuid>>,
 }
 
 /// Quitte NOD en gardant la position des fenêtres.
@@ -279,6 +283,154 @@ fn open_fileinfo_window(app: &tauri::AppHandle, intercept: PendingIntercept) {
         let _ = win.set_always_on_top(true);
         let _ = win.set_focus();
     }
+}
+
+/// Fenêtre « Téléchargement terminé » : une seule, qui présente les derniers fichiers.
+/// Elle reste invisible jusqu'à ce que l'interface soit prête (`show_self`).
+#[cfg(desktop)]
+fn open_complete_window(app: &tauri::AppHandle) {
+    if app.get_webview_window("complete").is_some() {
+        return;
+    }
+    let built = tauri::WebviewWindowBuilder::new(app, "complete", tauri::WebviewUrl::App("index.html".into()))
+        .title("NOD — Téléchargement terminé")
+        .inner_size(470.0, 282.0)
+        .resizable(false)
+        .maximizable(false)
+        .decorations(false)
+        .shadow(true)
+        .always_on_top(true)
+        .visible(false)
+        .focused(false)
+        .build();
+    if let Ok(win) = built {
+        restore_geometry(&win, true);
+        let _ = win.set_size(tauri::LogicalSize::new(470.0, 282.0));
+    }
+}
+
+/// Une fenêtre visible suit-elle déjà ce téléchargement ?
+#[cfg(desktop)]
+fn is_followed(app: &tauri::AppHandle, id: Uuid) -> bool {
+    let labels: Vec<String> = app.state::<AppState>().followed.lock().unwrap()
+        .iter().filter(|(_, task)| **task == id).map(|(label, _)| label.clone()).collect();
+    labels.iter().any(|label| app.get_webview_window(label).is_some_and(|w|
+        w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)))
+}
+
+#[derive(serde::Serialize)]
+struct Snapshot {
+    /// Tous les téléchargements, corbeille comprise (`trashed_at`).
+    tasks: Vec<DownloadTask>,
+    after_all: system::AfterAllState,
+    bridge: String,
+    /// Dernier signe d'une extension, en secondes Unix (0 : aucun depuis l'ouverture).
+    browser_seen: i64,
+    free_bytes: Option<u64>,
+    held: bool,
+}
+
+/// État complet de la fenêtre principale, en un seul appel.
+#[tauri::command]
+async fn snapshot(state: State<'_, AppState>, bridge: State<'_, BridgeState>) -> Result<Snapshot, String> {
+    let cfg = state.engine.get_config().await;
+    let tasks = state.engine.list_all().await;
+    let after_all = *state.after_all.lock().unwrap();
+    let bridge = bridge.0.lock().unwrap().clone();
+    Ok(Snapshot {
+        tasks,
+        after_all,
+        bridge,
+        browser_seen: state.engine.browser_seen.load(std::sync::atomic::Ordering::Relaxed),
+        free_bytes: system::free_space(std::path::Path::new(&cfg.download_dir)),
+        held: cfg.queue_held,
+    })
+}
+
+#[tauri::command]
+async fn patch_config(
+    state: State<'_, AppState>,
+    patch: serde_json::Map<String, serde_json::Value>,
+) -> Result<OpenDmConfig, String> {
+    state.engine.patch_config(patch).await.map_err(|e| e.to_string())
+}
+
+/// Met à la corbeille de NOD. `with_file` envoie aussi le fichier terminé à celle de Windows.
+#[tauri::command]
+async fn trash_download(state: State<'_, AppState>, id: Uuid, with_file: bool) -> Result<(), String> {
+    if with_file {
+        let task = state.engine.get_task(id).await.ok_or("Tâche introuvable")?;
+        let path = std::path::PathBuf::from(&task.output_path);
+        // Un fichier inachevé n'est pas encore à cette adresse : rien à effacer.
+        if task.stage == opendm_core::models::DownloadStage::Completed && path.exists() {
+            tokio::task::spawn_blocking(move || system::recycle(&path)).await.map_err(|e| e.to_string())??;
+        }
+    }
+    state.engine.trash_task(id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn restore_download(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
+    state.engine.restore_task(id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_task_queue(
+    state: State<'_, AppState>,
+    id: Uuid,
+    window: Option<opendm_core::schedule::WeeklyWindow>,
+) -> Result<(), String> {
+    state.engine.set_window(id, window).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_task_priority(state: State<'_, AppState>, id: Uuid, priority: bool) -> Result<(), String> {
+    state.engine.set_priority(id, priority).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_task_category(state: State<'_, AppState>, id: Uuid, key: Option<String>) -> Result<(), String> {
+    state.engine.set_category(id, key).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn thumbnail(state: State<'_, AppState>, id: Uuid) -> Result<Option<String>, String> {
+    Ok(state.engine.thumbnail(id).await)
+}
+
+/// La fenêtre appelante suit ce téléchargement, ou n'en suit plus.
+#[tauri::command]
+fn follow_task(window: tauri::WebviewWindow, state: State<'_, AppState>, id: Option<Uuid>) {
+    let mut followed = state.followed.lock().unwrap();
+    match id {
+        Some(id) => { followed.insert(window.label().to_string(), id); }
+        None => { followed.remove(window.label()); }
+    }
+}
+
+#[tauri::command]
+async fn finished_tasks(state: State<'_, AppState>) -> Result<Vec<DownloadTask>, String> {
+    let ids = state.finished.lock().unwrap().clone();
+    let tasks = state.engine.list_tasks().await;
+    Ok(ids.iter().filter_map(|id| tasks.iter().find(|t| t.id == *id).cloned()).collect())
+}
+
+/// Page d'origine ou adresse d'un téléchargement, dans le navigateur.
+#[tauri::command]
+async fn open_source_page(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
+    let task = state.engine.get_task(id).await.ok_or("Tâche introuvable")?;
+    open_in_browser(&origin_page(&task).unwrap_or(task.url))
+}
+
+#[tauri::command]
+fn show_self(window: tauri::WebviewWindow) {
+    let _ = window.show();
+}
+
+/// Déplace une fenêtre sans barre de titre.
+#[tauri::command]
+fn drag_self(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -623,8 +775,9 @@ async fn show_monitor(app: tauri::AppHandle) -> Result<(), String> {
             None => {
                 let win = tauri::WebviewWindowBuilder::new(
                     &app, "monitor", tauri::WebviewUrl::App("index.html".into()))
-                    .title("NOD — Suivi des transferts")
-                    .inner_size(390.0, 360.0).min_inner_size(320.0, 190.0)
+                    .title("NOD — Mini-fenêtre")
+                    .inner_size(360.0, 190.0).min_inner_size(280.0, 90.0)
+                    .decorations(false).shadow(true)
                     .always_on_top(true).visible(false)
                     .build().map_err(|e| e.to_string())?;
                 restore_geometry(&win, true);
@@ -694,6 +847,14 @@ pub fn run() {
                         mem.flush();
                     }
                 }
+                WindowEvent::Destroyed => {
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        state.followed.lock().unwrap().remove(window.label());
+                        if window.label() == "complete" {
+                            state.finished.lock().unwrap().clear();
+                        }
+                    }
+                }
                 WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
                     remember_geometry(window, event);
                 }
@@ -755,6 +916,8 @@ pub fn run() {
                 downloads_active: Default::default(),
                 after_all: Default::default(),
                 hidden_start: hidden.into(),
+                followed: Default::default(),
+                finished: Default::default(),
             });
 
             // Taille / position des fenêtres mémorisées d'une ouverture à l'autre.
@@ -862,21 +1025,34 @@ pub fn run() {
                     // Fins déjà connues au lancement : elles ne sont pas annoncées.
                     let ended = |t: &DownloadTask| matches!(t.stage, St::Completed | St::Failed);
                     let mut known: HashMap<Uuid, bool> = engine_watch
-                        .list_tasks().await.iter().map(|t| (t.id, ended(t))).collect();
+                        .list_all().await.iter().map(|t| (t.id, ended(t))).collect();
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                        let tasks = engine_watch.list_tasks().await;
+                        let mut tasks = engine_watch.list_all().await;
+                        let before = std::mem::take(&mut known);
+                        known = tasks.iter().map(|t| (t.id, ended(t))).collect();
+                        tasks.retain(|t| t.trashed_at.is_none());
+                        let cfg = engine_watch.get_config().await;
 
-                        let fresh: Vec<&DownloadTask> = tasks.iter()
-                            .filter(|t| ended(t) && !known.get(&t.id).copied().unwrap_or(false)).collect();
-                        if !fresh.is_empty() && engine_watch.get_config().await.notify {
-                            // Un lien expiré est d'abord réessayé tout seul : pas d'alerte.
-                            let (done, failed): (Vec<_>, Vec<_>) = fresh.into_iter()
-                                .filter(|t| t.stage == St::Completed || !t.needs_refresh)
-                                .partition(|t| t.stage == St::Completed);
+                        // Un lien expiré est d'abord réessayé tout seul : pas d'alerte.
+                        let (mut done, failed): (Vec<&DownloadTask>, Vec<&DownloadTask>) = tasks.iter()
+                            .filter(|t| ended(t) && !before.get(&t.id).copied().unwrap_or(false))
+                            .filter(|t| t.stage == St::Completed || !t.needs_refresh)
+                            .partition(|t| t.stage == St::Completed);
+                        if cfg.show_complete {
+                            // Les fichiers d'une liste n'ouvrent pas chacun leur fenêtre.
+                            let shown: Vec<Uuid> = done.iter()
+                                .filter(|t| t.group.is_none()).map(|t| t.id).collect();
+                            done.retain(|t| t.group.is_some());
+                            let fresh: Vec<Uuid> = shown.into_iter().filter(|id| !is_followed(&handle, *id)).collect();
+                            if !fresh.is_empty() {
+                                handle.state::<AppState>().finished.lock().unwrap().extend(fresh);
+                                open_complete_window(&handle);
+                            }
+                        }
+                        if cfg.notify {
                             announce(&handle, &done, &failed);
                         }
-                        known = tasks.iter().map(|t| (t.id, ended(t))).collect();
 
                         let running: Vec<&DownloadTask> = tasks
                             .iter()
@@ -893,12 +1069,14 @@ pub fn run() {
                                 )
                             })
                             .collect();
-                        let active = !running.is_empty();
+                        // File suspendue : les fichiers en attente ne comptent pas comme un travail en cours.
+                        let waiting = !running.is_empty();
+                        let active = if cfg.queue_held { running.iter().any(|t| t.stage != St::Queued) } else { waiting };
                         if let Some(s) = handle.try_state::<AppState>() {
                             s.downloads_active
                                 .store(active, std::sync::atomic::Ordering::Relaxed);
                             // Un téléchargement planifié compte comme restant à faire.
-                            let pending = active || tasks.iter().any(|t| t.stage == St::Scheduled);
+                            let pending = waiting || tasks.iter().any(|t| t.stage == St::Scheduled);
                             let (act, starting) = {
                                 let mut after = s.after_all.lock().unwrap();
                                 let act = after.tick(pending);
@@ -1003,6 +1181,19 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bridge_status,
             show_monitor,
+            snapshot,
+            patch_config,
+            trash_download,
+            restore_download,
+            set_task_queue,
+            set_task_priority,
+            set_task_category,
+            thumbnail,
+            follow_task,
+            finished_tasks,
+            open_source_page,
+            show_self,
+            drag_self,
             get_tool_status,
             get_config,
             update_config,
