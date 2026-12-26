@@ -98,57 +98,111 @@ object NoLogin {
     /** X / Twitter seul, sans navigateur invisible (rapide). */
     fun x(url: String): Found? = try { resolveX(url) } catch (_: Throwable) { null }
 
-    /** X / Twitter : passerelle publique (pas de compte nécessaire pour les posts publics). */
+    /** Dernières erreurs des passerelles X, affichées si rien n'a marché (diagnostic). */
+    @Volatile var lastXError: String = ""
+
+    /**
+     * X / Twitter : passerelles publiques (pas de compte nécessaire pour les posts publics).
+     * fxtwitter en premier (vxtwitter est souvent bloqué par une page anti-robot),
+     * puis son adresse de secours, vxtwitter et enfin l'API officielle des intégrations X.
+     */
     private fun resolveX(url: String): Found? {
         val id = Links.xStatusId(url) ?: return null
-        for (api in listOf("https://api.vxtwitter.com/Twitter/status/$id", "https://api.fxtwitter.com/status/$id")) {
+        val errors = mutableListOf<String>()
+        val sources = listOf(
+            "fxtwitter" to "https://api.fxtwitter.com/status/$id",
+            "fixupx" to "https://api.fixupx.com/status/$id",
+            "vxtwitter" to "https://api.vxtwitter.com/Twitter/status/$id",
+            "x.com" to "https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=fr&token=" + syndicationToken(id),
+        )
+        for ((name, api) in sources) {
             try {
                 val c = URL(api).openConnection() as HttpURLConnection
-                c.connectTimeout = 8000; c.readTimeout = 8000
+                c.connectTimeout = 12000; c.readTimeout = 15000
                 c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) NOD")
+                c.setRequestProperty("Accept", "application/json")
+                val code = c.responseCode
+                if (code !in 200..299) { errors.add("$name HTTP $code"); c.disconnect(); continue }
                 val body = c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-                val o = JSONObject(body)
-                val urls = mutableListOf<String>()
-                val images = mutableListOf<String>()
-                val gifs = mutableSetOf<String>()
-                var thumb = ""
-                // format vxtwitter
-                o.optJSONArray("media_extended")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val m = arr.optJSONObject(i) ?: continue
-                        when (m.optString("type")) {
-                            "video" -> urls.add(m.optString("url"))
-                            "gif" -> { urls.add(m.optString("url")); gifs.add(m.optString("url")) }
-                            "image" -> images.add(m.optString("url"))
-                        }
-                        if (thumb.isBlank()) thumb = m.optString("thumbnail_url")
-                    }
-                }
-                // format fxtwitter
-                o.optJSONObject("tweet")?.optJSONObject("media")?.optJSONArray("videos")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val m = arr.optJSONObject(i) ?: continue
-                        urls.add(m.optString("url"))
-                        if (m.optString("type") == "gif") gifs.add(m.optString("url"))
-                        if (thumb.isBlank()) thumb = m.optString("thumbnail_url")
-                    }
-                }
-                o.optJSONObject("tweet")?.optJSONObject("media")?.optJSONArray("photos")?.let { arr ->
-                    for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("url")?.let { images.add(it) }
-                }
-                val text = o.optString("text").ifBlank { o.optJSONObject("tweet")?.optString("text") ?: "" }
-                val user = o.optString("user_name").ifBlank { o.optJSONObject("tweet")?.optJSONObject("author")?.optString("name") ?: "" }
-                val list = urls.filter { u -> u.startsWith("http") }.distinct()
-                val pics = images.filter { u -> u.startsWith("http") }.distinct()
-                if (list.isNotEmpty() || pics.isNotEmpty()) {
-                    val title = listOf(user, text.take(80)).filter { s -> s.isNotBlank() }.joinToString(" - ")
-                    if (thumb.isBlank()) thumb = pics.firstOrNull() ?: ""
-                    return Found(list, title, thumb, "https://x.com/", pics, gifs)
-                }
-            } catch (_: Throwable) {
+                val found = parseX(JSONObject(body))
+                if (found != null) { lastXError = ""; return found }
+                errors.add("$name : pas de média")
+            } catch (e: Throwable) {
+                errors.add("$name : " + (e.javaClass.simpleName.ifBlank { "erreur" }))
             }
         }
+        lastXError = errors.joinToString(", ")
         return null
+    }
+
+    /** Jeton demandé par l'API des intégrations X (calcul identique à celui du site). */
+    private fun syndicationToken(id: String): String = try {
+        val v = id.toDouble() / 1e15 * Math.PI
+        val ip = v.toLong()
+        val sb = StringBuilder(java.lang.Long.toString(ip, 36)).append('.')
+        var frac = v - ip
+        repeat(11) { frac *= 36; val d = frac.toInt(); sb.append(Character.forDigit(d, 36)); frac -= d }
+        sb.toString().replace(Regex("(0+|\\.)"), "")
+    } catch (_: Exception) { "a" }
+
+    private fun parseX(o: JSONObject): Found? {
+        val urls = mutableListOf<String>()
+        val images = mutableListOf<String>()
+        val gifs = mutableSetOf<String>()
+        var thumb = ""
+        // format vxtwitter
+        o.optJSONArray("media_extended")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                when (m.optString("type")) {
+                    "video" -> urls.add(m.optString("url"))
+                    "gif" -> { urls.add(m.optString("url")); gifs.add(m.optString("url")) }
+                    "image" -> images.add(m.optString("url"))
+                }
+                if (thumb.isBlank()) thumb = m.optString("thumbnail_url")
+            }
+        }
+        // format fxtwitter / fixupx
+        o.optJSONObject("tweet")?.optJSONObject("media")?.optJSONArray("videos")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                urls.add(m.optString("url"))
+                if (m.optString("type") == "gif") gifs.add(m.optString("url"))
+                if (thumb.isBlank()) thumb = m.optString("thumbnail_url")
+            }
+        }
+        o.optJSONObject("tweet")?.optJSONObject("media")?.optJSONArray("photos")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("url")?.let { images.add(it) }
+        }
+        // format API des intégrations X (syndication)
+        o.optJSONArray("mediaDetails")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val type = m.optString("type")
+                if (type == "photo") { images.add(m.optString("media_url_https")); continue }
+                val variants = m.optJSONObject("video_info")?.optJSONArray("variants") ?: continue
+                var best = ""; var bestRate = -1
+                for (j in 0 until variants.length()) {
+                    val v = variants.optJSONObject(j) ?: continue
+                    if (v.optString("content_type") != "video/mp4") continue
+                    val rate = v.optInt("bitrate", 0)
+                    if (rate > bestRate) { bestRate = rate; best = v.optString("url") }
+                }
+                if (best.isNotBlank()) { urls.add(best); if (type == "animated_gif") gifs.add(best) }
+                if (thumb.isBlank()) thumb = m.optString("media_url_https")
+            }
+        }
+        val tweet = o.optJSONObject("tweet")
+        val text = o.optString("text").ifBlank { tweet?.optString("text") ?: "" }
+        val user = o.optString("user_name").ifBlank {
+            tweet?.optJSONObject("author")?.optString("name") ?: o.optJSONObject("user")?.optString("name") ?: ""
+        }
+        val list = urls.filter { u -> u.startsWith("http") }.distinct()
+        val pics = images.filter { u -> u.startsWith("http") }.distinct()
+        if (list.isEmpty() && pics.isEmpty()) return null
+        val title = listOf(user, text.take(80)).filter { s -> s.isNotBlank() }.joinToString(" - ")
+        if (thumb.isBlank()) thumb = pics.firstOrNull() ?: ""
+        return Found(list, title, thumb, "https://x.com/", pics, gifs)
     }
 
     private const val SCAN_JS = """(function(){

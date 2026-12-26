@@ -123,7 +123,9 @@ object Probe {
         if (opts.isNotEmpty()) {
             return Result(Titles.clean(title), thumb, 0, opts.distinctBy { o -> o.label + o.target }, null)
         }
-        return Result(titleHint, "", 0, emptyList(), error ?: "Aucune vidéo trouvée sur cette page")
+        var msg = error ?: "Aucune vidéo trouvée sur cette page"
+        if (isX && NoLogin.lastXError.isNotBlank()) msg += "\n(Passerelles X : " + NoLogin.lastXError + ")"
+        return Result(titleHint, "", 0, emptyList(), msg)
     }
 
     private fun baseRequest(app: Application, url: String, referer: String, ua: String, cookies: String): YoutubeDLRequest {
