@@ -95,6 +95,9 @@ object NoLogin {
         } catch (_: Throwable) { null }
     }
 
+    /** X / Twitter seul, sans navigateur invisible (rapide). */
+    fun x(url: String): Found? = try { resolveX(url) } catch (_: Throwable) { null }
+
     /** X / Twitter : passerelle publique (pas de compte nécessaire pour les posts publics). */
     private fun resolveX(url: String): Found? {
         val id = Links.xStatusId(url) ?: return null

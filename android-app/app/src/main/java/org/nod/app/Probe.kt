@@ -73,13 +73,18 @@ object Probe {
         var thumb = ""
         var ref = referer
         var fromNoLogin = false
+        var trusted: Set<String> = emptySet()
         var images: List<String> = emptyList()
         var gifs: Set<String> = emptySet()
-        if (streamList.isEmpty()) {
-            val f = NoLogin.resolve(app, target)
-            fromNoLogin = f != null
+        // X : la passerelle publique est tentée même si des vidéos ont été captées dans la page
+        // (publications « sensibles » que le moteur déclare « unavailable » sans compte).
+        val isX = Links.isX(target)
+        if (streamList.isEmpty() || isX) {
+            val f = if (streamList.isEmpty()) NoLogin.resolve(app, target) else NoLogin.x(target)
+            fromNoLogin = f != null && streamList.isEmpty()
             if (f != null) {
-                streamList = f.urls
+                trusted = f.urls.toSet()
+                streamList = (f.urls + streamList).distinct()
                 images = f.images
                 gifs = f.gifs
                 if (Titles.looksLikeId(Titles.clean(title))) title = f.title
@@ -99,7 +104,7 @@ object Probe {
                 }
             } else {
                 val size = headSize(s, ref, ua)
-                if (!fromNoLogin && size in 1 until 3_000_000L) continue // trop petit : sûrement une pub
+                if (!fromNoLogin && s !in trusted && size in 1 until 3_000_000L) continue // trop petit : sûrement une pub
                 if (s in gifs) {
                     // GIF de X (en réalité une petite vidéo muette) : GIF animé en premier choix
                     opts.add(Opt("GIF", 0, "gif", s))

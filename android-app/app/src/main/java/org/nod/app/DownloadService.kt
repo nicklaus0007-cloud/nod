@@ -521,6 +521,8 @@ class DownloadService : Service() {
                     "\n→ Ce site demande d'être connecté : connecte-toi dans le navigateur de l'appli puis réessaie."
                 msg.contains("token=", true) || msg.contains("expir", true) || msg.contains("410", true) ->
                     "\n→ Le lien de la vidéo a expiré : touche ↻ pour refaire une capture automatique."
+                msg.contains("[twitter]", true) && msg.contains("unavailable", true) ->
+                    "\n→ Publication X marquée « sensible » ou réservée : connecte-toi à X dans le navigateur de l'appli puis réessaie."
                 msg.contains("DRM", true) -> "\n→ Contenu protégé (DRM) : impossible à télécharger."
                 msg.contains("403", true) ->
                     "\n→ Le site refuse l'accès direct : lance la vidéo dans le navigateur (après la pub) puis réessaie."
