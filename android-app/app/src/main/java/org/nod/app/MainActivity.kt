@@ -120,7 +120,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        handleIntent(intent)
+        if (savedInstanceState == null) handleIntent(intent)
         Updater.autoCheck(this)
     }
 
@@ -216,7 +216,12 @@ class MainActivity : AppCompatActivity() {
         intent.getStringExtra(EXTRA_TAB)?.let { selectTab(it) }
         intent.getStringExtra(EXTRA_OPEN_URL)?.let { u -> selectTab("browser"); browser.open(u) }
         if (intent.action == Intent.ACTION_SEND) {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: return
+            if (DownloadService.enqueueXShare(this, text)) {
+                selectTab("progress")
+                enqueued()
+                return
+            }
             val url = Links.extract(text)?.let { Links.clean(it) } ?: return
             selectTab("browser")
             openFormatSheet(url, "", "", CookieJar.collect(url), "", emptyList())
@@ -480,7 +485,7 @@ class MainActivity : AppCompatActivity() {
         sw("Bloqueur de publicités", Settings.adblock) { Settings.adblock = it }
         sw("Téléchargement accéléré (16 connexions)", Settings.turbo) { Settings.turbo = it }
         sw("Télécharger en Wi-Fi uniquement", Settings.wifiOnly) { Settings.wifiOnly = it }
-        sw("Partage depuis une autre appli : télécharger directement (meilleure qualité)", Settings.shareDirect) { Settings.shareDirect = it }
+        sw("Téléchargement direct pour les autres sites (toujours actif pour X)", Settings.shareDirect) { Settings.shareDirect = it }
         sw("Proposer de télécharger un lien copié", Settings.clipboardDetect) { Settings.clipboardDetect = it }
 
         val themeTitle = TextView(this)
