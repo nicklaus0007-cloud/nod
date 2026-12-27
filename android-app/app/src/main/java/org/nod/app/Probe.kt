@@ -56,7 +56,7 @@ object Probe {
         var error: String? = null
         try {
             Engine.ensureInit(app)
-            val yt = Links.youtube(target)
+            val yt = Links.engineUrl(target)
             val info = YoutubeDL.getInstance().getInfo(baseRequest(app, yt, referer, ua, cookies))
             val opts = optionsFrom(info, yt).toMutableList()
             if (opts.isNotEmpty()) {

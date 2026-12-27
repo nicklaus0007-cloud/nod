@@ -18,6 +18,15 @@ class XShareTest {
         assertEquals("$expected/video/2", Links.publicXPost("https://x.com/a/status/123/video/2?s=46"))
     }
 
+    @Test fun firstVideoUsesPostEvenWhenRetryingAnOldLink() {
+        val post = "https://x.com/demo/status/2137258164760506810"
+        val expected = "https://x.com/i/status/2137258164760506810"
+        assertEquals(expected, Links.publicXPost("Voir $post/video/1?s=46"))
+        assertEquals(expected, Links.engineUrl("$post/video/1"))
+        assertEquals(expected, Links.engineUrl("$post/video/1/?t=abc"))
+        assertEquals("$expected/video/2", Links.engineUrl("$post/video/2"))
+    }
+
     @Test fun ignoresUnrelatedLinks() {
         for (text in listOf(null, "", "https://notx.com/a/status/123", "https://x.com/a",
             "https://x.com.evil.org/a/status/123", "https://example.com/?q=https://x.com/a/status/123",

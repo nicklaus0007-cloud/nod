@@ -79,8 +79,13 @@ object Links {
             .firstOrNull() ?: return null
         val index = match.groupValues[2]
         return "https://x.com/i/status/" + match.groupValues[1] +
-            (if (index.isEmpty()) "" else "/video/$index")
+            (if (index.isEmpty() || index == "1") "" else "/video/$index")
     }
+
+    // /video/1 impose au moteur une entrée média parfois absente, même si
+    // la publication contient une vidéo intégrée. Lire la première vidéo disponible.
+    fun engineUrl(url: String): String =
+        if (isX(url)) publicXPost(url) ?: url else youtube(url)
 
     fun isTikTok(u: String) = u.contains("tiktok.com", true)
 
