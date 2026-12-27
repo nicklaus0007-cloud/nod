@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         handleIntent(intent)
+        Updater.autoCheck(this)
     }
 
     /**
@@ -172,6 +173,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        // garde la connexion aux sites (X…) pour les partages depuis d'autres applis
+        try { android.webkit.CookieManager.getInstance().flush() } catch (_: Throwable) {}
         App.main.removeCallbacks(poller)
         DownloadStore.removeListener(storeListener)
         browser.saveTabs()
@@ -211,6 +214,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         intent.getStringExtra(EXTRA_TAB)?.let { selectTab(it) }
+        intent.getStringExtra(EXTRA_OPEN_URL)?.let { u -> selectTab("browser"); browser.open(u) }
         if (intent.action == Intent.ACTION_SEND) {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
             val url = Links.extract(text)?.let { Links.clean(it) } ?: return
@@ -508,6 +512,16 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(rg)
 
+        title("Application")
+        val ver = TextView(this)
+        ver.text = "Version installée : NOD " + Updater.versionName(this)
+        ver.textSize = 16f
+        box.addView(ver)
+        val upd = com.google.android.material.button.MaterialButton(this)
+        upd.text = "Vérifier les mises à jour"
+        upd.setOnClickListener { Updater.checkNow(this) }
+        box.addView(upd)
+
         val engine = TextView(this)
         engine.text = Engine.status
         engine.setPadding(0, pad, 0, 0)
@@ -558,5 +572,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_TAB = "tab"
+        const val EXTRA_OPEN_URL = "open_url"
     }
 }

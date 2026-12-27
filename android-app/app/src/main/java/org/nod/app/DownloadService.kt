@@ -521,7 +521,7 @@ class DownloadService : Service() {
                     "\n→ Ce site demande d'être connecté : connecte-toi dans le navigateur de l'appli puis réessaie."
                 msg.contains("token=", true) || msg.contains("expir", true) || msg.contains("410", true) ->
                     "\n→ Le lien de la vidéo a expiré : touche ↻ pour refaire une capture automatique."
-                msg.contains("[twitter]", true) && msg.contains("unavailable", true) ->
+                msg.contains("[twitter]", true) && (msg.contains("unavailable", true) || msg.contains("No video could be found", true)) ->
                     if (Settings.engine == "firefox")
                         "\n→ Publication X réservée aux comptes (contenu sensible) : passe le moteur sur Chrome dans les réglages de NOD, connecte-toi à X dans le navigateur de NOD, puis repartage la vidéo."
                     else

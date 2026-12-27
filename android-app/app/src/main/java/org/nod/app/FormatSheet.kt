@@ -67,6 +67,23 @@ class FormatSheet(private val act: AppCompatActivity) {
                     "\n\nNOD " + (try { act.packageManager.getPackageInfo(act.packageName, 0).versionName } catch (_: Exception) { null } ?: "")
                 dlText.text = "Essayer quand même"
                 dlBtn.alpha = 1f
+                if (Links.isX(target) && error.tag == null) {
+                    // publications X réservées aux comptes : connexion en un geste dans le navigateur de NOD
+                    error.tag = "login"
+                    val parent = error.parent as android.view.ViewGroup
+                    val login = com.google.android.material.button.MaterialButton(act)
+                    login.text = "Se connecter à X dans NOD"
+                    login.setOnClickListener {
+                        dlg.dismiss()
+                        act.startActivity(
+                            android.content.Intent(act, MainActivity::class.java)
+                                .putExtra(MainActivity.EXTRA_OPEN_URL, "https://x.com/i/flow/login")
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        )
+                        android.widget.Toast.makeText(act, "Connecte-toi à X, puis repartage la vidéo vers NOD.", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                    parent.addView(login, parent.indexOfChild(error) + 1)
+                }
                 return
             }
             var def = r.opts.indexOfFirst { o -> o.label == "720P" }
