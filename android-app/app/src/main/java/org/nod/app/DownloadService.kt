@@ -139,6 +139,8 @@ class DownloadService : Service() {
         return true
     }
 
+    private enum class Attempt { NORMAL, TURBO, X_EMBED }
+
     private fun runJob(id: String) {
         val item = DownloadStore.get(id) ?: return
         if (item.status != DlItem.STATUS_QUEUED) { stopIfIdle(); return }
@@ -148,23 +150,33 @@ class DownloadService : Service() {
         }
         val tmp = File(cacheDir, "dl/$id")
         tmp.mkdirs()
-        val cookieFile = CookieJar.writeFile(File(cacheDir, "cookies/$id.txt"), item.cookies, item.url)
+        val xPost = Links.isX(item.url)
+        val cookieFile = if (xPost || Links.isX(item.referer)) null else CookieJar.writeFile(File(cacheDir, "cookies/$id.txt"), item.cookies, item.url)
         try {
             if (!waitForWifi(id)) return
             Engine.ensureInit(application)
 
             var lastError: Throwable? = null
-            val attempts = if (Settings.turbo) listOf(true, false) else listOf(false)
+            val attempts = when {
+                xPost -> listOf(Attempt.NORMAL, Attempt.X_EMBED)
+                Settings.turbo -> listOf(Attempt.TURBO, Attempt.NORMAL)
+                else -> listOf(Attempt.NORMAL)
+            }
             var ok = false
             if (item.mode == "file") {
                 plainDownload(id, item, tmp)
                 ok = true
             }
-            for (turbo in attempts) {
+            for (attempt in attempts) {
+                val turbo = attempt == Attempt.TURBO
                 if (ok) break
                 if (statusOf(id) != DlItem.STATUS_RUNNING) return
                 try {
                     val req = buildRequest(item, tmp, cookieFile, turbo)
+                    if (attempt == Attempt.X_EMBED) {
+                        DownloadStore.update(id, persist = false) { it.stage = "Recherche dans la version publique de X…" }
+                        req.addOption("--extractor-args", "twitter:api=syndication")
+                    }
                     var lastUi = 0L
                     YoutubeDL.getInstance().execute(req, id, false) { progress, eta, line ->
                         val parsed = parseLine(id, line)
@@ -232,7 +244,7 @@ class DownloadService : Service() {
                 DownloadStore.update(id) {
                     it.status = DlItem.STATUS_ERROR
                     it.stage = ""; it.speed = ""
-                    it.error = friendlyError(e.message ?: e.javaClass.simpleName)
+                    it.error = friendlyError(e.message ?: e.javaClass.simpleName, xPost || Links.isX(item.referer))
                 }
             }
         } finally {
@@ -252,7 +264,7 @@ class DownloadService : Service() {
             c.connectTimeout = 15000; c.readTimeout = 30000
             if (item.userAgent.isNotBlank()) c.setRequestProperty("User-Agent", item.userAgent)
             if (item.referer.isNotBlank() && item.referer != url) c.setRequestProperty("Referer", item.referer)
-            try { android.webkit.CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) } } catch (_: Throwable) {}
+            if (!Links.isX(item.referer) && !Links.isX(url)) try { android.webkit.CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) } } catch (_: Throwable) {}
             val code = c.responseCode
             if (code in 300..399) {
                 val loc = c.getHeaderField("Location") ?: break
@@ -343,6 +355,15 @@ class DownloadService : Service() {
             ContextCompat.startForegroundService(context, i)
         }
 
+        // Démarrer le service pendant que l’activité de partage est encore visible.
+        fun enqueueXShare(context: Context, text: String?): Boolean {
+            val url = Links.publicXPost(text) ?: return false
+            val item = DlItem(url = url)
+            DownloadStore.add(item)
+            start(context, item.id)
+            return true
+        }
+
         fun start(context: Context, id: String) = send(context, ACTION_START, id)
         fun cancel(context: Context, id: String) = send(context, ACTION_CANCEL, id)
         fun pause(context: Context, id: String) = send(context, ACTION_PAUSE, id)
@@ -366,6 +387,10 @@ class DownloadService : Service() {
             r.addOption("--socket-timeout", "20")
             r.addOption("--concurrent-fragments", "8")
             r.addOption("--no-warnings")
+            if (Links.isX(item.url) && !item.playlist) {
+                r.addOption("--ignore-config")
+                r.addOption("--playlist-items", "1")
+            }
             if (item.playlist) r.addOption("--yes-playlist") else r.addOption("--no-playlist")
             if (item.referer.isNotBlank() && item.referer != item.url) r.addOption("--referer", item.referer)
             if (item.userAgent.isNotBlank()) r.addOption("--user-agent", item.userAgent)
@@ -510,7 +535,15 @@ class DownloadService : Service() {
             else -> "$s s"
         }
 
-        fun friendlyError(raw: String): String {
+        fun friendlyError(raw: String, xPost: Boolean = false): String {
+            if (xPost || raw.contains("[twitter]", true)) {
+                return when {
+                    listOf("timeout", "timed out", "429", "resolve host", "network").any { raw.contains(it, true) } ->
+                        "X est temporairement inaccessible. Vérifie le réseau ou réessaie plus tard."
+                    raw.contains("No space left", true) -> "Espace de stockage insuffisant."
+                    else -> "Impossible de récupérer la vidéo publique sur X. Vérifie le lien ou réessaie plus tard."
+                }
+            }
             val last = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
                 .lastOrNull { it.startsWith("ERROR") } ?: raw.lines().lastOrNull { it.isNotBlank() } ?: raw
             val msg = last.removePrefix("ERROR:").trim()
@@ -521,11 +554,6 @@ class DownloadService : Service() {
                     "\n→ Ce site demande d'être connecté : connecte-toi dans le navigateur de l'appli puis réessaie."
                 msg.contains("token=", true) || msg.contains("expir", true) || msg.contains("410", true) ->
                     "\n→ Le lien de la vidéo a expiré : touche ↻ pour refaire une capture automatique."
-                msg.contains("[twitter]", true) && (msg.contains("unavailable", true) || msg.contains("No video could be found", true)) ->
-                    if (Settings.engine == "firefox")
-                        "\n→ Publication X réservée aux comptes (contenu sensible) : passe le moteur sur Chrome dans les réglages de NOD, connecte-toi à X dans le navigateur de NOD, puis repartage la vidéo."
-                    else
-                        "\n→ Publication X réservée aux comptes (contenu sensible) : connecte-toi une fois à X dans le navigateur de NOD (x.com), puis repartage la vidéo."
                 msg.contains("DRM", true) -> "\n→ Contenu protégé (DRM) : impossible à télécharger."
                 msg.contains("403", true) ->
                     "\n→ Le site refuse l'accès direct : lance la vidéo dans le navigateur (après la pub) puis réessaie."

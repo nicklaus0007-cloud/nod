@@ -64,11 +64,28 @@ object Links {
     }
 
     fun isInstagram(u: String) = Regex("(^|\\.)instagram\\.com/", RegexOption.IGNORE_CASE).containsMatchIn(u)
-    fun isX(u: String) = Regex("(^|//|\\.)(x|twitter)\\.com/[^/]+/status/\\d+", RegexOption.IGNORE_CASE).containsMatchIn(u)
+    private val xPost = Regex(
+        """https?://(?:(?:www|mobile|m)\.)?(?:x|twitter)\.com/(?:(?:i/web|[a-z0-9_]+)/status|statuses)/([0-9]{1,20})(?:/video/([1-9][0-9]*))?/?(?:[?#].*)?""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isX(u: String) = xPost.matches(u)
+
+    // Une seule URL sans paramètres de suivi, en conservant le numéro de la vidéo choisie.
+    fun publicXPost(text: String?): String? {
+        val match = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+            .findAll(text.orEmpty())
+            .mapNotNull { xPost.matchEntire(it.value.trimEnd('.', ',', ')', ']', '!', '…')) }
+            .firstOrNull() ?: return null
+        val index = match.groupValues[2]
+        return "https://x.com/i/status/" + match.groupValues[1] +
+            (if (index.isEmpty()) "" else "/video/$index")
+    }
+
     fun isTikTok(u: String) = u.contains("tiktok.com", true)
 
     fun instagramCode(u: String): String? = Regex("instagram\\.com/(?:[\\w.]+/)?(?:p|reel|reels|tv)/([\\w-]+)").find(u)?.groupValues?.get(1)
-    fun xStatusId(u: String): String? = Regex("/status(?:es)?/(\\d+)").find(u)?.groupValues?.get(1)
+    fun xStatusId(u: String): String? = xPost.matchEntire(u)?.groupValues?.get(1)
 }
 
 /**
@@ -84,7 +101,7 @@ object NoLogin {
     fun resolve(ctx: Context, url: String): Found? {
         return try {
             when {
-                Links.isX(url) -> resolveX(url) ?: capture(ctx, url, url)
+                Links.isX(url) -> resolveX(url)
                 Links.isInstagram(url) -> {
                     val code = Links.instagramCode(url)
                     val embed = if (code != null) "https://www.instagram.com/p/$code/embed/captioned/" else url

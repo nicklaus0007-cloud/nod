@@ -67,23 +67,7 @@ class FormatSheet(private val act: AppCompatActivity) {
                     "\n\nNOD " + (try { act.packageManager.getPackageInfo(act.packageName, 0).versionName } catch (_: Exception) { null } ?: "")
                 dlText.text = "Essayer quand même"
                 dlBtn.alpha = 1f
-                if (Links.isX(target) && error.tag == null) {
-                    // publications X réservées aux comptes : connexion en un geste dans le navigateur de NOD
-                    error.tag = "login"
-                    val parent = error.parent as android.view.ViewGroup
-                    val login = com.google.android.material.button.MaterialButton(act)
-                    login.text = "Se connecter à X dans NOD"
-                    login.setOnClickListener {
-                        dlg.dismiss()
-                        act.startActivity(
-                            android.content.Intent(act, MainActivity::class.java)
-                                .putExtra(MainActivity.EXTRA_OPEN_URL, "https://x.com/i/flow/login")
-                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        )
-                        android.widget.Toast.makeText(act, "Connecte-toi à X, puis repartage la vidéo vers NOD.", android.widget.Toast.LENGTH_LONG).show()
-                    }
-                    parent.addView(login, parent.indexOfChild(error) + 1)
-                }
+                if (Links.isX(target)) error.text = r.error ?: "Aucune vidéo publique trouvée sur X."
                 return
             }
             var def = r.opts.indexOfFirst { o -> o.label == "720P" }
@@ -101,7 +85,7 @@ class FormatSheet(private val act: AppCompatActivity) {
         if (result == null) {
             thread {
                 val r = try { future.get() } catch (e: Exception) {
-                    Probe.Result(titleHint, "", 0, emptyList(), DownloadService.friendlyError(e.message ?: "Erreur"))
+                    Probe.Result(titleHint, "", 0, emptyList(), DownloadService.friendlyError(e.message ?: "Erreur", Links.isX(target)))
                 }
                 act.runOnUiThread { if (dlg.isShowing) fill(r) }
             }
@@ -130,7 +114,7 @@ class FormatSheet(private val act: AppCompatActivity) {
             val opt = if (a != null) r.opts[a.selected] else Probe.Opt("", 0, "best", target)
             // vidéo captée directement : on garde la page d'origine comme référence
             val ref = if (opt.target != target && referer.isBlank()) target else referer
-            val ck = (cookies + "\n" + CookieJar.collect(opt.target, target)).trim()
+            val ck = if (Links.isX(target)) "" else (cookies + "\n" + CookieJar.collect(opt.target, target)).trim()
             val item = DlItem(
                 url = opt.target, title = customName.ifBlank { Titles.best(r.title, titleHint) }, mode = opt.mode,
                 referer = ref, userAgent = ua, cookies = ck,

@@ -42,7 +42,7 @@ object Probe {
             val ok = try { f.get().opts.isNotEmpty() } catch (_: Exception) { false }
             if (ok && fresh) return f
         }
-        val f = pool.submit(Callable { run(app, target, referer, ua, cookies, streams, titleHint) })
+        val f = pool.submit(Callable { run(app, target, referer, ua, if (Links.isX(target)) "" else cookies, streams, titleHint) })
         futures[key] = f
         stamps[key] = System.currentTimeMillis()
         if (futures.size > 30) futures.keys.take(10).forEach { k -> futures.remove(k) }
@@ -65,7 +65,7 @@ object Probe {
                 return Result(Titles.best(info.title, titleHint), info.thumbnail ?: "", info.duration, opts, null)
             }
         } catch (e: Throwable) {
-            error = DownloadService.friendlyError(e.message ?: "Erreur inconnue")
+            error = DownloadService.friendlyError(e.message ?: "Erreur inconnue", Links.isX(target))
         }
         // repli sans compte (Instagram, X, TikTok…) : on lit la version publique de la publication
         var streamList = streams
