@@ -63,7 +63,8 @@ class FormatSheet(private val act: AppCompatActivity) {
             if (r.opts.isEmpty()) {
                 error.visibility = View.VISIBLE
                 error.text = (r.error ?: "Aucun format trouvé") +
-                    "\n\nAstuce : lance la lecture de la vidéo (après la pub), attends quelques secondes, puis touche à nouveau la bulle."
+                    "\n\nAstuce : lance la lecture de la vidéo (après la pub), attends quelques secondes, puis touche à nouveau la bulle." +
+                    "\n\nNOD " + (try { act.packageManager.getPackageInfo(act.packageName, 0).versionName } catch (_: Exception) { null } ?: "")
                 dlText.text = "Essayer quand même"
                 dlBtn.alpha = 1f
                 return

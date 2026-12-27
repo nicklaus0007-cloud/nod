@@ -522,7 +522,10 @@ class DownloadService : Service() {
                 msg.contains("token=", true) || msg.contains("expir", true) || msg.contains("410", true) ->
                     "\n→ Le lien de la vidéo a expiré : touche ↻ pour refaire une capture automatique."
                 msg.contains("[twitter]", true) && msg.contains("unavailable", true) ->
-                    "\n→ Publication X marquée « sensible » ou réservée : connecte-toi à X dans le navigateur de l'appli puis réessaie."
+                    if (Settings.engine == "firefox")
+                        "\n→ Publication X réservée aux comptes (contenu sensible) : passe le moteur sur Chrome dans les réglages de NOD, connecte-toi à X dans le navigateur de NOD, puis repartage la vidéo."
+                    else
+                        "\n→ Publication X réservée aux comptes (contenu sensible) : connecte-toi une fois à X dans le navigateur de NOD (x.com), puis repartage la vidéo."
                 msg.contains("DRM", true) -> "\n→ Contenu protégé (DRM) : impossible à télécharger."
                 msg.contains("403", true) ->
                     "\n→ Le site refuse l'accès direct : lance la vidéo dans le navigateur (après la pub) puis réessaie."
