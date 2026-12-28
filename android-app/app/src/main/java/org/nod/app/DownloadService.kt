@@ -207,10 +207,26 @@ class DownloadService : Service() {
                     }
                 }
             }
+            var outputDir = tmp
+            if (!ok && xPost && item.mode == "best" && statusOf(id) == DlItem.STATUS_RUNNING) {
+                DownloadStore.update(id, persist = false) { it.stage = "Recherche du fichier MP4 public…" }
+                val media = try { NoLogin.publicMp4(item.url) } catch (_: Exception) { null }
+                if (statusOf(id) != DlItem.STATUS_RUNNING) return
+                if (media != null) {
+                    outputDir = File(tmp, "public-mp4")
+                    outputDir.deleteRecursively()
+                    outputDir.mkdirs()
+                    val direct = DlItem(url = media, referer = item.url, mode = "file",
+                        title = "X-" + Links.xStatusId(item.url), customName = item.customName)
+                    plainDownload(id, direct, outputDir)
+                    ok = true
+                }
+            }
             if (!ok) throw lastError ?: IllegalStateException("Échec")
 
-            val files = tmp.walkTopDown().filter { f ->
-                f.isFile && !f.name.endsWith(".part") && !f.name.endsWith(".ytdl") &&
+            val files = outputDir.walkTopDown().filter { f ->
+                (outputDir != tmp || f.parentFile != File(tmp, "public-mp4")) &&
+                    f.isFile && !f.name.endsWith(".part") && !f.name.endsWith(".ytdl") &&
                     !f.name.endsWith(".temp") && !f.name.contains(".part-Frag") && !f.name.endsWith(".aria2")
             }.toList()
             if (files.isEmpty()) throw IllegalStateException("Aucun fichier reçu")
@@ -256,9 +272,11 @@ class DownloadService : Service() {
 
     /** Fichier simple (photo, GIF, PDF, ZIP…) : téléchargement HTTP direct, avec progression. */
     private fun plainDownload(id: String, item: DlItem, dir: File) {
+        val publicMp4 = Links.isX(item.referer) && Links.isXMp4(item.url)
         var url = item.url
         var conn: java.net.HttpURLConnection? = null
         for (hop in 0 until 6) {
+            if (publicMp4 && !Links.isXMp4(url)) throw IllegalStateException("Redirection MP4 refusée")
             val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
             c.instanceFollowRedirects = false
             c.connectTimeout = 15000; c.readTimeout = 30000
@@ -276,7 +294,11 @@ class DownloadService : Service() {
         val c = conn ?: throw IllegalStateException("Trop de redirections")
         val total = c.contentLengthLong
         val ctype = c.contentType?.substringBefore(';')?.trim()?.lowercase() ?: ""
-        var ext = if (ctype.isNotBlank() && ctype != "application/octet-stream" && !ctype.startsWith("text/html"))
+        if (publicMp4 && (c.responseCode != 200 || ctype !in setOf("video/mp4", "application/octet-stream"))) {
+            c.disconnect()
+            throw IllegalStateException("Réponse MP4 invalide")
+        }
+        var ext = if (publicMp4) "mp4" else if (ctype.isNotBlank() && ctype != "application/octet-stream" && !ctype.startsWith("text/html"))
             MimeTypeMap.getSingleton().getExtensionFromMimeType(ctype) ?: "" else ""
         if (ext.isBlank()) ext = Files.ext(url).takeIf { e -> e.length in 1..5 } ?: "bin"
         if (ext == "jpeg") ext = "jpg"
@@ -309,6 +331,11 @@ class DownloadService : Service() {
             }
         }
         c.disconnect()
+        if (publicMp4 && (done < 12 || (total >= 0 && done != total) ||
+                out.inputStream().use { input -> java.io.DataInputStream(input).run { readInt(); readInt() != 0x66747970 } })) {
+            out.delete()
+            throw IllegalStateException("Réponse MP4 invalide")
+        }
     }
 
     private fun stopIfIdle() {
@@ -356,11 +383,12 @@ class DownloadService : Service() {
         }
 
         // Démarrer le service pendant que l’activité de partage est encore visible.
-        fun enqueueXShare(context: Context, text: String?): Boolean {
+        fun enqueueXShare(context: Context, text: String?, onQueued: (DlItem) -> Unit = {}): Boolean {
             val url = Links.publicXPost(text) ?: return false
             val item = DlItem(url = url)
             DownloadStore.add(item)
             start(context, item.id)
+            onQueued(item)
             return true
         }
 
@@ -540,6 +568,9 @@ class DownloadService : Service() {
                 return when {
                     listOf("timeout", "timed out", "429", "resolve host", "network").any { raw.contains(it, true) } ->
                         "X est temporairement inaccessible. Vérifie le réseau ou réessaie plus tard."
+                    raw.contains("MP4") -> "X a renvoyé un fichier vidéo incomplet ou invalide."
+                    raw.contains("unavailable", true) || raw.contains("No video", true) ->
+                        "X ne fournit aucune vidéo publique pour ce lien. Essaie une autre publication."
                     raw.contains("No space left", true) -> "Espace de stockage insuffisant."
                     else -> "Impossible de récupérer la vidéo publique sur X. Vérifie le lien ou réessaie plus tard."
                 }

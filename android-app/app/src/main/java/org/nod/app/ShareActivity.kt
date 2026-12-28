@@ -15,11 +15,17 @@ class ShareActivity : AppCompatActivity() {
         NodTheme.apply(this, translucent = true)
         super.onCreate(savedInstanceState)
         val text = when (intent?.action) {
-            Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            Intent.ACTION_SEND -> {
+                val clip = intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                listOfNotNull(
+                    intent.getCharSequenceExtra(Intent.EXTRA_TEXT), clip?.text, clip?.uri,
+                    intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT), intent.dataString
+                ).joinToString("\n")
+            }
             Intent.ACTION_VIEW -> intent.dataString
             else -> null
         }
-        if (intent?.action == Intent.ACTION_SEND && DownloadService.enqueueXShare(this, text)) {
+        if (DownloadService.enqueueXShare(this, text)) {
             Toast.makeText(this, "Téléchargement lancé dans NOD", Toast.LENGTH_SHORT).show()
             finish()
             return

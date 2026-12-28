@@ -13,6 +13,10 @@ class XShareTest {
             "https://mobile.twitter.com/i/web/status/123",
             "https://x.com/i/status/123",
             "https://twitter.com/statuses/123",
+            "https://x.com/status/123",
+            "https://twitter.com/a/statuses/123",
+            "«https://x.com/a/status/123/video/1»",
+            "\u2066https://x.com/i/status/123\u2069",
             "https://example.com/ puis https://X.com/a/status/123",
         )) assertEquals(expected, Links.publicXPost(text))
         assertEquals("$expected/video/2", Links.publicXPost("https://x.com/a/status/123/video/2?s=46"))
@@ -25,6 +29,13 @@ class XShareTest {
         assertEquals(expected, Links.engineUrl("$post/video/1"))
         assertEquals(expected, Links.engineUrl("$post/video/1/?t=abc"))
         assertEquals("$expected/video/2", Links.engineUrl("$post/video/2"))
+    }
+
+    @Test fun acceptsOnlyDirectXVideoFiles() {
+        assertEquals(true, Links.isXMp4("https://video.twimg.com/vid/test.mp4?tag=1"))
+        for (url in listOf("http://video.twimg.com/video.mp4", "https://video.twimg.com.evil.org/file.mp4",
+            "https://video.twimg.com@other.org/file.mp4", "https://video.twimg.com/index.m3u8"
+        )) assertEquals(false, Links.isXMp4(url))
     }
 
     @Test fun ignoresUnrelatedLinks() {

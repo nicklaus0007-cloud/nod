@@ -32,6 +32,11 @@ class FormatSheet(private val act: AppCompatActivity) {
         target: String, referer: String, ua: String, cookies: String, titleHint: String, streams: List<String>,
         onEnqueue: (DlItem) -> Unit, onDismiss: () -> Unit = {},
     ) {
+        // Même règle pour le collage, le navigateur intégré et le partage Android.
+        if (DownloadService.enqueueXShare(act, target, onEnqueue)) {
+            onDismiss()
+            return
+        }
         val dlg = BottomSheetDialog(act)
         val v = LayoutInflater.from(act).inflate(R.layout.sheet_format, null)
         v.findViewById<TextView>(R.id.netLabel).text = networkLabel()

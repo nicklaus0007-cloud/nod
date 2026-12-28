@@ -65,7 +65,7 @@ object Links {
 
     fun isInstagram(u: String) = Regex("(^|\\.)instagram\\.com/", RegexOption.IGNORE_CASE).containsMatchIn(u)
     private val xPost = Regex(
-        """https?://(?:(?:www|mobile|m)\.)?(?:x|twitter)\.com/(?:(?:i/web|[a-z0-9_]+)/status|statuses)/([0-9]{1,20})(?:/video/([1-9][0-9]*))?/?(?:[?#].*)?""",
+        """https?://(?:(?:www|mobile|m)\.)?(?:x|twitter)\.com/(?:(?:i/web|[a-z0-9_]+)/status(?:es)?|status(?:es)?)/([0-9]{1,20})(?:/video/([1-9][0-9]*))?/?(?:[?#].*)?""",
         RegexOption.IGNORE_CASE
     )
 
@@ -73,9 +73,10 @@ object Links {
 
     // Une seule URL sans paramètres de suivi, en conservant le numéro de la vidéo choisie.
     fun publicXPost(text: String?): String? {
+        val normalized = text.orEmpty().replace(Regex("""[\u200B-\u200F\u2066-\u2069\uFEFF]"""), "")
         val match = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
-            .findAll(text.orEmpty())
-            .mapNotNull { xPost.matchEntire(it.value.trimEnd('.', ',', ')', ']', '!', '…')) }
+            .findAll(normalized)
+            .mapNotNull { xPost.matchEntire(it.value.trimEnd('.', ',', ')', ']', '!', '…', '»', '”', '。', '）')) }
             .firstOrNull() ?: return null
         val index = match.groupValues[2]
         return "https://x.com/i/status/" + match.groupValues[1] +
@@ -86,6 +87,12 @@ object Links {
     // la publication contient une vidéo intégrée. Lire la première vidéo disponible.
     fun engineUrl(url: String): String =
         if (isX(url)) publicXPost(url) ?: url else youtube(url)
+
+    fun isXMp4(url: String): Boolean = try {
+        val uri = java.net.URI(url)
+        uri.scheme == "https" && uri.rawAuthority == "video.twimg.com" &&
+            uri.path.endsWith(".mp4", ignoreCase = true)
+    } catch (_: Exception) { false }
 
     fun isTikTok(u: String) = u.contains("tiktok.com", true)
 
@@ -119,6 +126,26 @@ object NoLogin {
 
     /** X / Twitter seul, sans navigateur invisible (rapide). */
     fun x(url: String): Found? = try { resolveX(url) } catch (_: Throwable) { null }
+
+    // Dernier essai natif sur les données publiques de X, sans navigateur ni compte.
+    fun publicMp4(post: String): String? {
+        val id = Links.xStatusId(post) ?: return null
+        if (Links.engineUrl(post).contains("/video/")) return null // garder la sélection explicite
+        val api = "https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=fr&token=" + syndicationToken(id)
+        val c = URL(api).openConnection() as HttpURLConnection
+        return try {
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 6000
+            c.readTimeout = 9000
+            c.setRequestProperty("Accept", "application/json")
+            if (c.responseCode != 200) return null
+            val body = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+            if (body.optString("id_str", id) != id) return null
+            parseX(body)?.urls?.firstOrNull { Links.isXMp4(it) }
+        } finally {
+            c.disconnect()
+        }
+    }
 
     /** Dernières erreurs des passerelles X, affichées si rien n'a marché (diagnostic). */
     @Volatile var lastXError: String = ""
@@ -212,6 +239,14 @@ object NoLogin {
                 }
                 if (best.isNotBlank()) { urls.add(best); if (type == "animated_gif") gifs.add(best) }
                 if (thumb.isBlank()) thumb = m.optString("media_url_https")
+            }
+        }
+        if (urls.isEmpty()) {
+            o.optJSONObject("video")?.optJSONArray("variants")?.let { variants ->
+                val mp4 = (0 until variants.length()).mapNotNull { variants.optJSONObject(it) }
+                    .filter { Links.isXMp4(it.optString("src")) }
+                    .maxByOrNull { it.optInt("bitrate", 0) }
+                if (mp4 != null) urls.add(mp4.optString("src"))
             }
         }
         val tweet = o.optJSONObject("tweet")
